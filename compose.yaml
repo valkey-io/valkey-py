@@ -7,9 +7,12 @@ services:
     container_name: valkey-standalone
     ports:
       - "6379:6379"
+    volumes:
+      - "./dockers/healthcheck.sh:/healthcheck.sh:ro"
     healthcheck:
-      test: valkey-cli -p 6379 ping
+      test: ["CMD", "/bin/sh", "/healthcheck.sh", "6379"]
       interval: 60s
+      timeout: 15s
       start_interval: 1s
       start_period: 10s
     entrypoint: "/usr/local/bin/docker-entrypoint.sh --enable-debug-command yes --enable-module-command yes"
@@ -27,9 +30,12 @@ services:
     entrypoint: "/usr/local/bin/docker-entrypoint.sh --replicaof valkey 6379"
     ports:
       - "6380:6379"
+    volumes:
+      - "./dockers/healthcheck.sh:/healthcheck.sh:ro"
     healthcheck:
-      test: valkey-cli -p 6379 ping
+      test: ["CMD", "/bin/sh", "/healthcheck.sh", "6379"]
       interval: 60s
+      timeout: 15s
       start_interval: 1s
       start_period: 10s
     profiles:
@@ -52,8 +58,9 @@ services:
     volumes:
       - "./dockers/cluster.valkey.conf:/valkey.conf:ro"
     healthcheck:
-      test: valkey-cli -p 16379 ping
+      test: ["CMD", "/bin/sh", "/cluster_healthcheck.sh"]
       interval: 60s
+      timeout: 35s
       start_interval: 1s
       start_period: 10s
     profiles:
@@ -86,9 +93,11 @@ services:
       - "26379:26379"
     volumes:
       - "./dockers/sentinel.conf:/valkey.conf"
+      - "./dockers/healthcheck.sh:/healthcheck.sh:ro"
     healthcheck:
-      test: valkey-cli -p 26379 ping
+      test: ["CMD", "/bin/sh", "/healthcheck.sh", "26379"]
       interval: 60s
+      timeout: 15s
       start_interval: 1s
       start_period: 10s
     profiles:
@@ -105,9 +114,11 @@ services:
       - "26380:26380"
     volumes:
       - "./dockers/sentinel.conf:/valkey.conf"
+      - "./dockers/healthcheck.sh:/healthcheck.sh:ro"
     healthcheck:
-      test: valkey-cli -p 26380 ping
+      test: ["CMD", "/bin/sh", "/healthcheck.sh", "26380"]
       interval: 60s
+      timeout: 15s
       start_interval: 1s
       start_period: 10s
     profiles:
@@ -124,9 +135,11 @@ services:
       - "26381:26381"
     volumes:
       - "./dockers/sentinel.conf:/valkey.conf"
+      - "./dockers/healthcheck.sh:/healthcheck.sh:ro"
     healthcheck:
-      test: valkey-cli -p 26381 ping
+      test: ["CMD", "/bin/sh", "/healthcheck.sh", "26381"]
       interval: 60s
+      timeout: 15s
       start_interval: 1s
       start_period: 10s
     profiles:

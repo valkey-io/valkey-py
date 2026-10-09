@@ -1,6 +1,7 @@
 FROM valkey/valkey:latest AS rss
 
 COPY dockers/create_cluster.sh /create_cluster.sh
+COPY dockers/cluster_healthcheck.sh /cluster_healthcheck.sh
 RUN chmod a+x /create_cluster.sh
 
 ENTRYPOINT [ "/create_cluster.sh"]
