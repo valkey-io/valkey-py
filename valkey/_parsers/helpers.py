@@ -670,6 +670,11 @@ def parse_client_info(value):
     return client_info
 
 
+def parse_increx(response, **options):
+    number = float if options.get("as_float") else int
+    return number(response[0]), number(response[1])
+
+
 def parse_set_result(response, **options):
     """
     Parsing SET result into:
@@ -705,6 +710,7 @@ _ValkeyCallbacks = {
         parse_geosearch_generic,
     ),
     **string_keys_to_dict("XRANGE XREVRANGE", parse_stream_list),
+    "INCREX": parse_increx,
     "ACL GETUSER": parse_acl_getuser,
     "ACL LOAD": bool_ok,
     "ACL LOG": parse_acl_log,
