@@ -4,6 +4,7 @@ import types
 from unittest.mock import patch
 
 import pytest
+
 import valkey
 from tests.conftest import skip_if_server_version_lt
 from valkey._parsers import (
@@ -278,7 +279,7 @@ async def test_connection_disconnect_race(parser_class, connect_args):
         return reader, writer
 
     async def dummy_method(*args, **kwargs):
-        pass
+        return b"OK"
 
     # get dummy stream objects for the connection
     with patch.object(asyncio, "open_connection", open_connection):

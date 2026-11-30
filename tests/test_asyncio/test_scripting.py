@@ -1,5 +1,6 @@
 import pytest
 import pytest_asyncio
+
 from tests.conftest import skip_if_server_version_lt
 from valkey import exceptions
 
@@ -21,6 +22,7 @@ return "hello " .. name
 
 
 @pytest.mark.onlynoncluster
+@pytest.mark.standalone_exclusive  # Fixture flushes the global script cache.
 class TestScripting:
     @pytest_asyncio.fixture
     async def r(self, create_valkey):

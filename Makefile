@@ -2,6 +2,7 @@ USE_UVLOOP             ?= 0
 PROTOCOL               ?= 2
 CLUSTER_URL            ?= valkey://localhost:16379/0
 ADDITIONAL_PYTEST_ARGS ?=
+WORKERS                ?= 8
 
 ifeq ($(USE_UVLOOP), 1)
 	UVLOOP_ARG          := --uvloop
@@ -46,27 +47,24 @@ devenv: clean
 stop-devenv:
 	docker compose --profile all down
 
+update-devenv:
+	docker compose --profile all pull --ignore-buildable
+	docker compose --profile all build --pull
+
 build-docs docs: .check-virtualenv
 	pip install --group docs
 	make -C docs html
 
 linters: .check-virtualenv
 	docker compose --profile all build --check
-	flake8 tests valkey
-	black --target-version py37 --check --diff docs tests valkey
-	isort --check-only --diff tests valkey
+	ruff check tests valkey
+	ruff format --check --diff docs tests valkey
 	vulture valkey whitelist.py --min-confidence 80
 	flynt --fail-on-change --dry-run tests valkey
 
 standalone-tests: .check-virtualenv
-	pytest \
-		--protocol=$(PROTOCOL) \
-		--cov=./ \
-		--cov-report=xml:coverage_valkey.xml \
-		-W always \
-		-m 'not onlycluster' \
-		--junit-xml=standalone$(UVLOOP_REPORT_INFIX)-results.xml \
-		$(UVLOOP_ARG) $(ADDITIONAL_PYTEST_ARGS)
+	python -m tests.run_standalone $(WORKERS) \
+		--protocol=$(PROTOCOL) -W always $(UVLOOP_ARG) $(ADDITIONAL_PYTEST_ARGS)
 
 cluster-tests: .check-virtualenv
 	pytest \

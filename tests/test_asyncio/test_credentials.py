@@ -5,6 +5,7 @@ from typing import Optional, Tuple, Union
 
 import pytest
 import pytest_asyncio
+
 import valkey
 from valkey import AuthenticationError, DataError, ResponseError
 from valkey.credentials import CredentialProvider, UsernamePasswordCredentialProvider
@@ -118,6 +119,7 @@ async def init_required_pass(r, password):
 
 
 @pytest.mark.asyncio
+@pytest.mark.standalone_exclusive  # Changes server authentication/ACLs.
 class TestCredentialsProvider:
     async def test_only_pass_without_creds_provider(
         self, r_required_pass_teardown, create_valkey
@@ -265,6 +267,7 @@ class TestCredentialsProvider:
 
 
 @pytest.mark.asyncio
+@pytest.mark.standalone_exclusive
 class TestUsernamePasswordCredentialProvider:
     async def test_user_pass_credential_provider_acl_user_and_pass(
         self, r_acl_teardown, create_valkey

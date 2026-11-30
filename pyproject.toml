@@ -23,16 +23,16 @@ classifiers = [
     "Programming Language :: Python",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3 :: Only",
-    "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
     "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
     "Programming Language :: Python :: Implementation :: CPython",
     "Programming Language :: Python :: Implementation :: PyPy",
 ]
 
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 
 dependencies = [
     'async-timeout>=4.0.3; python_full_version<"3.11.3"',
@@ -40,10 +40,7 @@ dependencies = [
 
 [dependency-groups]
 dev = [
-    'black[jupyter]',
     'cachetools',
-    'flake8-isort',
-    'flake8',
     'flynt',
     'hatchling',
     'mock',
@@ -52,6 +49,8 @@ dev = [
     'pytest-asyncio',
     'pytest-cov',
     'pytest-timeout',
+    'pytest-xdist>=3.2',
+    'ruff==0.17.0',
     'ujson>=4.2.0',
     'uvloop; implementation_name != "pypy"',
     'vulture>=2.3.0',
@@ -100,6 +99,7 @@ include = [
 [tool.pytest.ini_options]
 addopts = "-s"
 markers = [
+    "standalone_exclusive: requires exclusive access to server-wide state",
     "valkeymod: run only the valkey module tests",
     "pipeline: pipeline tests",
     "onlycluster: marks tests to be run only with cluster mode valkey",
@@ -112,7 +112,22 @@ markers = [
 asyncio_mode = "auto"
 timeout = 30
 
+[tool.ruff]
+target-version = "py311"
+line-length = 88
+extend-exclude = [".venv*", "venv*", "build", "dist", "docker", "whitelist.py", "tasks.py"]
+
+[tool.ruff.lint]
+# Preserve Flake8 and import-sorting checks. Flynt remains a separate check
+# because Ruff's FLY rules do not cover all of its transformations.
+select = ["E", "W", "F", "I"]
+ignore = ["E701", "F405"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["valkey", "tests"]
+
 [tool.mypy]
+python_version = "3.11"
 packages = ["valkey"]
 sqlite_cache = true
 

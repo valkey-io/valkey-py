@@ -3,6 +3,7 @@ import re
 
 import pytest
 import pytest_asyncio
+
 import valkey.asyncio as valkey
 from tests.conftest import skip_if_server_version_lt
 from valkey._parsers.url_parser import to_bool
@@ -699,9 +700,7 @@ class TestConnection:
 class TestMultiConnectionClient:
     @pytest_asyncio.fixture()
     async def r(self, create_valkey, server):
-        valkey = await create_valkey(single_connection_client=False)
-        yield valkey
-        await valkey.flushall()
+        return await create_valkey(single_connection_client=False)
 
 
 @pytest.mark.onlynoncluster
@@ -711,9 +710,7 @@ class TestHealthCheck:
 
     @pytest_asyncio.fixture()
     async def r(self, create_valkey):
-        valkey = await create_valkey(health_check_interval=self.interval)
-        yield valkey
-        await valkey.flushall()
+        return await create_valkey(health_check_interval=self.interval)
 
     def assert_interval_advanced(self, connection):
         diff = connection.next_health_check - asyncio.get_running_loop().time()

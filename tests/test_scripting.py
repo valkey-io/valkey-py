@@ -1,4 +1,5 @@
 import pytest
+
 import valkey
 from tests.conftest import skip_if_server_version_lt
 from valkey import exceptions
@@ -54,6 +55,7 @@ class TestScript:
         assert encoder.encode("fake-script") == b"fake-script"
 
 
+@pytest.mark.standalone_exclusive  # Autouse fixture flushes the global script cache.
 class TestScripting:
     @pytest.fixture(autouse=True)
     def reset_scripts(self, r):
