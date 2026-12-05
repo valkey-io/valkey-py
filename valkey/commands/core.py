@@ -9961,6 +9961,545 @@ class HashCommands(CommandsProtocol):
 AsyncHashCommands = HashCommands
 
 
+class PathHashCommands(CommandsProtocol):
+    """
+    Valkey commands for the Path Hash data type, added in Valkey 9.2.
+
+    A path hash maps binary-safe paths to small hashes of fields and values,
+    and supports exact lookup, prefix matching and prefix traversal.
+    see: https://valkey.io/topics/path-hashes
+    """
+
+    @overload
+    def phset(
+        self: SyncClientProtocol,
+        name: KeyT,
+        path: EncodableT,
+        mapping: Mapping[AnyEncodableT, EncodableT],
+        fnx: bool = False,
+        fxx: bool = False,
+    ) -> bool: ...
+
+    @overload
+    def phset(
+        self: AsyncClientProtocol,
+        name: KeyT,
+        path: EncodableT,
+        mapping: Mapping[AnyEncodableT, EncodableT],
+        fnx: bool = False,
+        fxx: bool = False,
+    ) -> Awaitable[bool]: ...
+
+    def phset(
+        self,
+        name: KeyT,
+        path: EncodableT,
+        mapping: Mapping[AnyEncodableT, EncodableT],
+        fnx: bool = False,
+        fxx: bool = False,
+    ) -> bool | Awaitable[bool]:
+        """
+        Set the fields and values in ``mapping`` at ``path`` in path hash ``name``.
+
+        ``fnx`` sets the fields only if none of them exist at ``path``, and
+        ``fxx`` only if all of them exist. Returns whether the fields were set.
+
+        For more information see https://valkey.io/commands/phset
+        """
+        if fnx and fxx:
+            raise DataError("Only one of 'fnx' or 'fxx' can be specified.")
+        pieces: list[EncodableT] = [name, path]
+        if fnx:
+            pieces.append(b"FNX")
+        if fxx:
+            pieces.append(b"FXX")
+        pieces.extend(_path_hash_fields("phset", mapping))
+        return self.execute_command("PHSET", *pieces)
+
+    @overload
+    def phmset(
+        self: SyncClientProtocol,
+        name: KeyT,
+        mapping: Mapping[AnyEncodableT, Mapping[AnyEncodableT, EncodableT]],
+    ) -> bool: ...
+
+    @overload
+    def phmset(
+        self: AsyncClientProtocol,
+        name: KeyT,
+        mapping: Mapping[AnyEncodableT, Mapping[AnyEncodableT, EncodableT]],
+    ) -> Awaitable[bool]: ...
+
+    def phmset(
+        self,
+        name: KeyT,
+        mapping: Mapping[AnyEncodableT, Mapping[AnyEncodableT, EncodableT]],
+    ) -> bool | Awaitable[bool]:
+        """
+        Set fields and values at several paths in path hash ``name``.
+
+        ``mapping`` maps each path to a dict of the fields and values to set.
+
+        For more information see https://valkey.io/commands/phmset
+        """
+        if not mapping:
+            raise DataError("'phmset' with no paths")
+        pieces: list[EncodableT] = [name]
+        for path, fields in mapping.items():
+            pieces.append(path)
+            pieces.extend(_path_hash_fields("phmset", fields))
+        return self.execute_command("PHMSET", *pieces)
+
+    @overload
+    def phget(
+        self: SyncClientProtocol, name: KeyT, path: EncodableT, *fields: FieldT
+    ) -> list[StringTypeT | None]: ...
+
+    @overload
+    def phget(
+        self: AsyncClientProtocol, name: KeyT, path: EncodableT, *fields: FieldT
+    ) -> Awaitable[list[StringTypeT | None]]: ...
+
+    def phget(
+        self, name: KeyT, path: EncodableT, *fields: FieldT
+    ) -> list[StringTypeT | None] | Awaitable[list[StringTypeT | None]]:
+        """
+        Return the values of ``fields`` at ``path`` in path hash ``name``, in
+        the same order, with ``None`` for each missing field.
+
+        For more information see https://valkey.io/commands/phget
+        """
+        if not fields:
+            raise DataError("'phget' requires at least one field")
+        return self.execute_command("PHGET", name, path, *fields)
+
+    @overload
+    def phmget(
+        self: SyncClientProtocol,
+        name: KeyT,
+        mapping: Mapping[AnyEncodableT, Iterable[FieldT]],
+    ) -> list[StringTypeT | None]: ...
+
+    @overload
+    def phmget(
+        self: AsyncClientProtocol,
+        name: KeyT,
+        mapping: Mapping[AnyEncodableT, Iterable[FieldT]],
+    ) -> Awaitable[list[StringTypeT | None]]: ...
+
+    def phmget(
+        self,
+        name: KeyT,
+        mapping: Mapping[AnyEncodableT, Iterable[FieldT]],
+    ) -> list[StringTypeT | None] | Awaitable[list[StringTypeT | None]]:
+        """
+        Return the values of fields at several paths in path hash ``name``.
+
+        ``mapping`` maps each path to the fields to read there. The values are
+        returned as one flat list, in path and field order, with ``None`` for
+        each missing field.
+
+        For more information see https://valkey.io/commands/phmget
+        """
+        if not mapping:
+            raise DataError("'phmget' with no paths")
+        pieces: list[EncodableT] = [name]
+        for path, fields in mapping.items():
+            fields = list_or_args(fields, ())
+            if not fields:
+                raise DataError("'phmget' requires at least one field per path")
+            pieces.extend([path, b"FIELDS", len(fields), *fields])
+        return self.execute_command("PHMGET", *pieces)
+
+    @overload
+    def phgetall(
+        self: SyncClientProtocol, name: KeyT, path: EncodableT
+    ) -> dict[StringTypeT, StringTypeT]: ...
+
+    @overload
+    def phgetall(
+        self: AsyncClientProtocol, name: KeyT, path: EncodableT
+    ) -> Awaitable[dict[StringTypeT, StringTypeT]]: ...
+
+    def phgetall(
+        self, name: KeyT, path: EncodableT
+    ) -> dict[StringTypeT, StringTypeT] | Awaitable[dict[StringTypeT, StringTypeT]]:
+        """
+        Return a dict of the fields and values at ``path`` in path hash ``name``.
+
+        For more information see https://valkey.io/commands/phgetall
+        """
+        return self.execute_command("PHGETALL", name, path)
+
+    @overload
+    def phdel(
+        self: SyncClientProtocol, name: KeyT, path: EncodableT, *fields: FieldT
+    ) -> int: ...
+
+    @overload
+    def phdel(
+        self: AsyncClientProtocol, name: KeyT, path: EncodableT, *fields: FieldT
+    ) -> Awaitable[int]: ...
+
+    def phdel(
+        self, name: KeyT, path: EncodableT, *fields: FieldT
+    ) -> int | Awaitable[int]:
+        """
+        Delete ``fields`` at ``path`` in path hash ``name``, or the whole
+        payload at ``path`` if no fields are given. The key is deleted when its
+        last path is removed.
+
+        For more information see https://valkey.io/commands/phdel
+        """
+        return self.execute_command("PHDEL", name, path, *fields)
+
+    @overload
+    def phpathdel(
+        self: SyncClientProtocol,
+        name: KeyT,
+        path: EncodableT,
+        withsubpaths: bool = False,
+    ) -> int: ...
+
+    @overload
+    def phpathdel(
+        self: AsyncClientProtocol,
+        name: KeyT,
+        path: EncodableT,
+        withsubpaths: bool = False,
+    ) -> Awaitable[int]: ...
+
+    def phpathdel(
+        self, name: KeyT, path: EncodableT, withsubpaths: bool = False
+    ) -> int | Awaitable[int]:
+        """
+        Delete ``path`` from path hash ``name`` and return the number of paths
+        deleted. ``withsubpaths`` also deletes every path that starts with
+        ``path``. The key is deleted when its last path is removed.
+
+        For more information see https://valkey.io/commands/phpathdel
+        """
+        pieces: list[EncodableT] = [name, path]
+        if withsubpaths:
+            pieces.append(b"WITHSUBPATHS")
+        return self.execute_command("PHPATHDEL", *pieces)
+
+    @overload
+    def phpathexists(
+        self: SyncClientProtocol, name: KeyT, path: EncodableT
+    ) -> bool: ...
+
+    @overload
+    def phpathexists(
+        self: AsyncClientProtocol, name: KeyT, path: EncodableT
+    ) -> Awaitable[bool]: ...
+
+    def phpathexists(self, name: KeyT, path: EncodableT) -> bool | Awaitable[bool]:
+        """
+        Return whether ``path`` exists in path hash ``name``.
+
+        For more information see https://valkey.io/commands/phpathexists
+        """
+        return self.execute_command("PHPATHEXISTS", name, path)
+
+    @overload
+    def phpathcount(
+        self: SyncClientProtocol, name: KeyT, prefix: EncodableT | None = None
+    ) -> int: ...
+
+    @overload
+    def phpathcount(
+        self: AsyncClientProtocol, name: KeyT, prefix: EncodableT | None = None
+    ) -> Awaitable[int]: ...
+
+    def phpathcount(
+        self, name: KeyT, prefix: EncodableT | None = None
+    ) -> int | Awaitable[int]:
+        """
+        Return the number of paths in path hash ``name``, or only those that
+        start with ``prefix``.
+
+        For more information see https://valkey.io/commands/phpathcount
+        """
+        pieces: list[EncodableT] = [name]
+        if prefix is not None:
+            pieces.extend([b"PREFIX", prefix])
+        return self.execute_command("PHPATHCOUNT", *pieces)
+
+    @overload
+    def phprefixes(
+        self: SyncClientProtocol,
+        name: KeyT,
+        query: EncodableT,
+        lengths: bool = False,
+        withvalues: bool = False,
+        fields: Iterable[FieldT] | None = None,
+        count: int | None = None,
+        maxpathlen: int | None = None,
+        excludeself: bool = False,
+    ) -> list[Any]: ...
+
+    @overload
+    def phprefixes(
+        self: AsyncClientProtocol,
+        name: KeyT,
+        query: EncodableT,
+        lengths: bool = False,
+        withvalues: bool = False,
+        fields: Iterable[FieldT] | None = None,
+        count: int | None = None,
+        maxpathlen: int | None = None,
+        excludeself: bool = False,
+    ) -> Awaitable[list[Any]]: ...
+
+    def phprefixes(
+        self,
+        name: KeyT,
+        query: EncodableT,
+        lengths: bool = False,
+        withvalues: bool = False,
+        fields: Iterable[FieldT] | None = None,
+        count: int | None = None,
+        maxpathlen: int | None = None,
+        excludeself: bool = False,
+    ) -> list[Any] | Awaitable[list[Any]]:
+        """
+        Return the stored paths in path hash ``name`` that are prefixes of
+        ``query``, from longest to shortest.
+
+        ``lengths`` returns the prefix lengths in bytes instead of the paths.
+
+        ``withvalues`` returns ``(path, dict)`` tuples with each path's fields
+        and values. ``fields`` returns ``(path, list)`` tuples with the values
+        of those fields, with ``None`` for each missing field. Only one of
+        ``withvalues`` and ``fields`` can be given.
+
+        ``count`` limits the number of prefixes returned, ``maxpathlen`` skips
+        prefixes longer than that many bytes, and ``excludeself`` leaves out
+        ``query`` itself.
+
+        For more information see https://valkey.io/commands/phprefixes
+        """
+        if withvalues and fields is not None:
+            raise DataError("Only one of 'withvalues' or 'fields' can be specified.")
+        pieces: list[EncodableT] = [name, query]
+        if lengths:
+            pieces.append(b"LENGTHS")
+        if withvalues:
+            pieces.append(b"WITHVALUES")
+        if fields is not None:
+            fields = list_or_args(fields, ())
+            if not fields:
+                raise DataError("'phprefixes' requires at least one field")
+            pieces.extend([b"FIELDS", len(fields), *fields])
+        if count is not None:
+            pieces.extend([b"COUNT", count])
+        if maxpathlen is not None:
+            pieces.extend([b"MAXPATHLEN", maxpathlen])
+        if excludeself:
+            pieces.append(b"EXCLUDESELF")
+        return self.execute_command("PHPREFIXES", *pieces, withvalues=withvalues)
+
+    @overload
+    def phscan(
+        self: SyncClientProtocol,
+        name: KeyT,
+        path: EncodableT,
+        cursor: int = 0,
+        match: PatternT | None = None,
+        count: int | None = None,
+    ) -> tuple[int, dict[StringTypeT, StringTypeT]]: ...
+
+    @overload
+    def phscan(
+        self: AsyncClientProtocol,
+        name: KeyT,
+        path: EncodableT,
+        cursor: int = 0,
+        match: PatternT | None = None,
+        count: int | None = None,
+    ) -> Awaitable[tuple[int, dict[StringTypeT, StringTypeT]]]: ...
+
+    def phscan(
+        self,
+        name: KeyT,
+        path: EncodableT,
+        cursor: int = 0,
+        match: PatternT | None = None,
+        count: int | None = None,
+    ) -> (
+        tuple[int, dict[StringTypeT, StringTypeT]]
+        | Awaitable[tuple[int, dict[StringTypeT, StringTypeT]]]
+    ):
+        """
+        Incrementally return the fields and values at ``path`` in path hash
+        ``name``, with the cursor to continue from (``0`` when done).
+
+        ``match`` filters the fields by pattern, and ``count`` hints at how
+        many to return per call.
+
+        For more information see https://valkey.io/commands/phscan
+        """
+        pieces: list[EncodableT] = [name, path, cursor]
+        if match is not None:
+            pieces.extend([b"MATCH", match])
+        if count is not None:
+            pieces.extend([b"COUNT", count])
+        return self.execute_command("PHSCAN", *pieces)
+
+    def phscan_iter(
+        self,
+        name: KeyT,
+        path: EncodableT,
+        match: PatternT | None = None,
+        count: int | None = None,
+    ) -> Iterator[tuple[StringTypeT, StringTypeT]]:
+        """
+        Make an iterator over the fields and values at ``path`` in path hash
+        ``name``, using PHSCAN, so the client doesn't need to track the cursor.
+
+        ``match`` filters the fields by pattern, and ``count`` hints at how
+        many to fetch per call.
+        """
+        cursor = 0
+        while True:
+            cursor, data = self.phscan(
+                name, path, cursor=cursor, match=match, count=count
+            )
+            yield from data.items()
+            if cursor == 0:
+                break
+
+    @overload
+    def phpathscan(
+        self: SyncClientProtocol,
+        name: KeyT,
+        cursor: EncodableT = 0,
+        prefix: EncodableT | None = None,
+        count: int | None = None,
+    ) -> tuple[str, list[StringTypeT]]: ...
+
+    @overload
+    def phpathscan(
+        self: AsyncClientProtocol,
+        name: KeyT,
+        cursor: EncodableT = 0,
+        prefix: EncodableT | None = None,
+        count: int | None = None,
+    ) -> Awaitable[tuple[str, list[StringTypeT]]]: ...
+
+    def phpathscan(
+        self,
+        name: KeyT,
+        cursor: EncodableT = 0,
+        prefix: EncodableT | None = None,
+        count: int | None = None,
+    ) -> tuple[str, list[StringTypeT]] | Awaitable[tuple[str, list[StringTypeT]]]:
+        """
+        Incrementally return the paths in path hash ``name``, in byte order,
+        with the cursor to continue from (``"0"`` when done). The cursor is an
+        opaque string, so pass back exactly what was returned.
+
+        ``prefix`` only returns paths that start with it, and ``count`` hints
+        at how many to return per call.
+
+        For more information see https://valkey.io/commands/phpathscan
+        """
+        pieces: list[EncodableT] = [name, cursor]
+        if prefix is not None:
+            pieces.extend([b"PREFIX", prefix])
+        if count is not None:
+            pieces.extend([b"COUNT", count])
+        return self.execute_command("PHPATHSCAN", *pieces)
+
+    def phpathscan_iter(
+        self,
+        name: KeyT,
+        prefix: EncodableT | None = None,
+        count: int | None = None,
+    ) -> Iterator[StringTypeT]:
+        """
+        Make an iterator over the paths in path hash ``name``, using
+        PHPATHSCAN, so the client doesn't need to track the cursor.
+
+        ``prefix`` only returns paths that start with it, and ``count`` hints
+        at how many to fetch per call.
+        """
+        cursor: EncodableT = 0
+        while True:
+            cursor, data = self.phpathscan(
+                name, cursor=cursor, prefix=prefix, count=count
+            )
+            yield from data
+            if cursor == "0":
+                break
+
+
+class AsyncPathHashCommands(PathHashCommands):
+    """Async versions of the Path Hash commands whose iterators need awaiting."""
+
+    async def phscan_iter(
+        self,
+        name: KeyT,
+        path: EncodableT,
+        match: PatternT | None = None,
+        count: int | None = None,
+    ) -> AsyncIterator[tuple[StringTypeT, StringTypeT]]:
+        """
+        Make an iterator over the fields and values at ``path`` in path hash
+        ``name``, using PHSCAN, so the client doesn't need to track the cursor.
+
+        ``match`` filters the fields by pattern, and ``count`` hints at how
+        many to fetch per call.
+        """
+        cursor = 0
+        while True:
+            cursor, data = await self.phscan(
+                name, path, cursor=cursor, match=match, count=count
+            )
+            for item in data.items():
+                yield item
+            if cursor == 0:
+                break
+
+    async def phpathscan_iter(
+        self,
+        name: KeyT,
+        prefix: EncodableT | None = None,
+        count: int | None = None,
+    ) -> AsyncIterator[StringTypeT]:
+        """
+        Make an iterator over the paths in path hash ``name``, using
+        PHPATHSCAN, so the client doesn't need to track the cursor.
+
+        ``prefix`` only returns paths that start with it, and ``count`` hints
+        at how many to fetch per call.
+        """
+        cursor: EncodableT = 0
+        while True:
+            cursor, data = await self.phpathscan(
+                name, cursor=cursor, prefix=prefix, count=count
+            )
+            for path in data:
+                yield path
+            if cursor == "0":
+                break
+
+
+def _path_hash_fields(
+    command: str, mapping: Mapping[AnyEncodableT, EncodableT]
+) -> list[EncodableT]:
+    """The ``FIELDS numfields field value ...`` arguments for ``mapping``."""
+    if not mapping:
+        raise DataError(f"'{command}' with no field/value pairs")
+    pieces: list[EncodableT] = [b"FIELDS", len(mapping)]
+    for field, value in mapping.items():
+        if field is None or value is None:
+            raise DataError(f"'{command}' mapping contains None field or value")
+        pieces.extend([field, value])
+    return pieces
+
+
 class Script:
     """
     An executable Lua script object returned by ``register_script``
@@ -11714,6 +12253,7 @@ class DataAccessCommands(
     BasicKeyCommands,
     HyperlogCommands,
     HashCommands,
+    PathHashCommands,
     GeoCommands,
     ListCommands,
     ScanCommands,
@@ -11731,6 +12271,7 @@ class AsyncDataAccessCommands(
     AsyncBasicKeyCommands,
     AsyncHyperlogCommands,
     AsyncHashCommands,
+    AsyncPathHashCommands,
     AsyncGeoCommands,
     AsyncListCommands,
     AsyncScanCommands,

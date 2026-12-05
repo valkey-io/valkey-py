@@ -3315,6 +3315,144 @@ class TestValkeyCommands:
         assert r.hstrlen("a", "1") == 2
         assert r.hstrlen("a", "2") == 3
 
+    @skip_if_server_version_lt("9.2.0")
+    def test_phset_phget_phgetall(self, r):
+        assert r.phset("ph", "/a/b", mapping={"f1": "v1", "f2": "v2"}) is True
+        assert r.phget("ph", "/a/b", "f1", "missing") == [b"v1", None]
+        assert r.phgetall("ph", "/a/b") == {b"f1": b"v1", b"f2": b"v2"}
+        assert r.phgetall("ph", "/missing") == {}
+
+    @skip_if_server_version_lt("9.2.0")
+    def test_phset_fnx_fxx(self, r):
+        r.phset("ph", "/a", mapping={"f": "1"})
+        assert r.phset("ph", "/a", mapping={"f": "2"}, fnx=True) is False
+        assert r.phset("ph", "/a", mapping={"g": "2"}, fxx=True) is False
+        assert r.phset("ph", "/a", mapping={"f": "3"}, fxx=True) is True
+        assert r.phgetall("ph", "/a") == {b"f": b"3"}
+
+    def test_phset_invalid_params(self, r):
+        with pytest.raises(exceptions.DataError):
+            r.phset("ph", "/a", mapping={"f": "1"}, fnx=True, fxx=True)
+        with pytest.raises(exceptions.DataError):
+            r.phset("ph", "/a", mapping={})
+        with pytest.raises(exceptions.DataError):
+            r.phget("ph", "/a")
+
+    @skip_if_server_version_lt("9.2.0")
+    def test_phmset_phmget(self, r):
+        assert r.phmset("ph", {"/x": {"a": "1"}, "/y": {"b": "2", "c": "3"}}) is True
+        assert r.phmget("ph", {"/x": ["a"], "/y": ["b", "missing"]}) == [
+            b"1",
+            b"2",
+            None,
+        ]
+        assert r.phmget("ph", {"/y": "b"}) == [b"2"]
+        with pytest.raises(exceptions.DataError):
+            r.phmget("ph", {"/x": []})
+
+    @skip_if_server_version_lt("9.2.0")
+    def test_phdel_phpathdel(self, r):
+        r.phmset(
+            "ph",
+            {"/a": {"f": "1", "g": "2"}, "/a/b": {"f": "1"}, "/a/c": {"f": "1"}},
+        )
+        assert r.phdel("ph", "/a", "f") == 1
+        assert r.phgetall("ph", "/a") == {b"g": b"2"}
+        assert r.phpathdel("ph", "/a/b") == 1
+        assert r.phpathexists("ph", "/a/b") is False
+        assert r.phpathdel("ph", "/a", withsubpaths=True) == 2
+        # Removing the last path removes the key.
+        assert r.exists("ph") == 0
+        # PHDEL with no fields deletes the whole payload at the path.
+        r.phset("ph", "/z", mapping={"f": "1", "g": "2"})
+        assert r.phdel("ph", "/z") == 1
+        assert r.exists("ph") == 0
+
+    @skip_if_server_version_lt("9.2.0")
+    def test_phpathexists_phpathcount(self, r):
+        r.phmset("ph", {"/a": {"f": "1"}, "/a/b": {"f": "1"}, "/c": {"f": "1"}})
+        assert r.phpathexists("ph", "/a") is True
+        assert r.phpathexists("ph", "/missing") is False
+        assert r.phpathcount("ph") == 3
+        assert r.phpathcount("ph", prefix="/a") == 2
+        assert r.phpathcount("missing") == 0
+
+    @skip_if_server_version_lt("9.2.0")
+    def test_phprefixes(self, r):
+        r.phmset("ph", {"/a": {"g": "1"}, "/a/b": {"f1": "v1", "f2": "v2"}})
+        assert r.phprefixes("ph", "/a/b/c") == [b"/a/b", b"/a"]
+        assert r.phprefixes("ph", "/a/b/c", lengths=True) == [4, 2]
+        assert r.phprefixes("ph", "/a/b/c", count=1) == [b"/a/b"]
+        assert r.phprefixes("ph", "/a/b/c", maxpathlen=2) == [b"/a"]
+        assert r.phprefixes("ph", "/a/b", excludeself=True) == [b"/a"]
+        assert r.phprefixes("ph", "/a/b/c", withvalues=True) == [
+            (b"/a/b", {b"f1": b"v1", b"f2": b"v2"}),
+            (b"/a", {b"g": b"1"}),
+        ]
+        assert r.phprefixes("ph", "/a/b/c", lengths=True, withvalues=True) == [
+            (4, {b"f1": b"v1", b"f2": b"v2"}),
+            (2, {b"g": b"1"}),
+        ]
+        assert r.phprefixes("ph", "/a/b/c", fields=["f1"]) == [
+            (b"/a/b", [b"v1"]),
+            (b"/a", [None]),
+        ]
+        assert r.phprefixes("ph", "/a/b/c", lengths=True, fields=["f1"]) == [
+            (4, [b"v1"]),
+            (2, [None]),
+        ]
+        # A single field name is one field, not a sequence of characters.
+        assert r.phprefixes("ph", "/a/b/c", fields="f1") == [
+            (b"/a/b", [b"v1"]),
+            (b"/a", [None]),
+        ]
+        with pytest.raises(exceptions.DataError):
+            r.phprefixes("ph", "/a", withvalues=True, fields=["f1"])
+
+    @skip_if_server_version_lt("9.2.0")
+    def test_phscan(self, r):
+        r.phset("ph", "/a", mapping={"a": "1", "b": "2", "c": "3"})
+        cursor, data = r.phscan("ph", "/a")
+        assert cursor == 0
+        assert data == {b"a": b"1", b"b": b"2", b"c": b"3"}
+        _, data = r.phscan("ph", "/a", match="a")
+        assert data == {b"a": b"1"}
+        _, data = r.phscan("ph", "/missing")
+        assert data == {}
+
+    @skip_if_server_version_lt("9.2.0")
+    def test_phscan_iter(self, r):
+        r.phset("ph", "/a", mapping={"a": "1", "b": "2", "c": "3"})
+        assert dict(r.phscan_iter("ph", "/a")) == {b"a": b"1", b"b": b"2", b"c": b"3"}
+        assert dict(r.phscan_iter("ph", "/a", match="a")) == {b"a": b"1"}
+
+    @skip_if_server_version_lt("9.2.0")
+    def test_phpathscan(self, r):
+        r.phmset("ph", {"/a": {"f": "1"}, "/a/b": {"f": "1"}, "/c": {"f": "1"}})
+        cursor, paths = r.phpathscan("ph", count=1)
+        # The cursor is opaque, so it is passed back exactly as returned.
+        assert cursor != "0"
+        seen = list(paths)
+        while cursor != "0":
+            cursor, paths = r.phpathscan("ph", cursor=cursor, count=1)
+            seen.extend(paths)
+        assert seen == [b"/a", b"/a/b", b"/c"]
+        assert r.phpathscan("ph", prefix="/a") == ("0", [b"/a", b"/a/b"])
+        assert r.phpathscan("missing") == ("0", [])
+
+    @skip_if_server_version_lt("9.2.0")
+    def test_phpathscan_iter(self, r):
+        r.phmset("ph", {"/a": {"f": "1"}, "/a/b": {"f": "1"}, "/c": {"f": "1"}})
+        assert list(r.phpathscan_iter("ph", count=1)) == [b"/a", b"/a/b", b"/c"]
+        assert list(r.phpathscan_iter("ph", prefix="/a")) == [b"/a", b"/a/b"]
+
+    @skip_if_server_version_lt("9.2.0")
+    def test_ph_binary_safe_paths(self, r):
+        path = b"/a\x00\xff/b"
+        r.phset("ph", path, mapping={b"f\x00": b"v\xff"})
+        assert r.phgetall("ph", path) == {b"f\x00": b"v\xff"}
+        assert r.phprefixes("ph", path + b"/c") == [path]
+
     @skip_if_server_version_lt("9.0.0")
     def test_hsetex(self, r):
         assert r.hsetex("a", "field1", "value1", ex=5) == 1

@@ -374,6 +374,24 @@ def parse_hscan(response, **options):
     return int(cursor), payload
 
 
+def parse_phpathscan(response, **options):
+    cursor, r = response
+    return str_if_bytes(cursor), r or []
+
+
+def parse_phprefixes(response, **options):
+    withvalues = options.get("withvalues", False)
+    result = []
+    for item in response:
+        if isinstance(item, list):
+            prefix, payload = item
+            if withvalues and isinstance(payload, list):
+                payload = pairs_to_dict(payload)
+            item = (prefix, payload)
+        result.append(item)
+    return result
+
+
 def parse_zscan(response, **options):
     score_cast_func = options.get("score_cast_func", float)
     cursor, r = response
@@ -689,14 +707,14 @@ def string_keys_to_dict(key_string, callback):
 
 _ValkeyCallbacks = {
     **string_keys_to_dict(
-        "AUTH COPY DELEX EXPIRE EXPIREAT HEXISTS HMSET MOVE MSETNX PERSIST PSETEX "
-        "PEXPIRE PEXPIREAT RENAMENX SETEX SETNX SMOVE",
+        "AUTH COPY DELEX EXPIRE EXPIREAT HEXISTS HMSET MOVE MSETNX PERSIST "
+        "PHPATHEXISTS PSETEX PEXPIRE PEXPIREAT RENAMENX SETEX SETNX SMOVE",
         bool,
     ),
     **string_keys_to_dict("HINCRBYFLOAT INCRBYFLOAT", float),
     **string_keys_to_dict(
-        "ASKING FLUSHALL FLUSHDB LSET LTRIM MSET PFMERGE READONLY READWRITE "
-        "RENAME SAVE SELECT SHUTDOWN SLAVEOF SWAPDB WATCH UNWATCH",
+        "ASKING FLUSHALL FLUSHDB LSET LTRIM MSET PFMERGE PHMSET PHSET READONLY "
+        "READWRITE RENAME SAVE SELECT SHUTDOWN SLAVEOF SWAPDB WATCH UNWATCH",
         bool_ok,
     ),
     **string_keys_to_dict("XREAD XREADGROUP", parse_xread),
@@ -741,6 +759,9 @@ _ValkeyCallbacks = {
     "FUNCTION RESTORE": bool_ok,
     "GEODIST": float_or_none,
     "HSCAN": parse_hscan,
+    "PHPATHSCAN": parse_phpathscan,
+    "PHPREFIXES": parse_phprefixes,
+    "PHSCAN": parse_hscan,
     "INFO": parse_info,
     "LASTSAVE": timestamp_to_datetime,
     "MEMORY PURGE": bool_ok,
@@ -809,6 +830,7 @@ _ValkeyCallbacksRESP2 = {
         map(lambda ll: (float(ll[0]), float(ll[1])) if ll is not None else None, r)
     ),
     "HGETALL": lambda r: r and pairs_to_dict(r) or {},
+    "PHGETALL": lambda r: r and pairs_to_dict(r) or {},
     "MEMORY STATS": parse_memory_stats,
     "MODULE LIST": lambda r: [pairs_to_dict(m) for m in r],
     "RESET": str_if_bytes,
@@ -827,7 +849,7 @@ _ValkeyCallbacksRESP2 = {
 _ValkeyCallbacksRESP3 = {
     **string_keys_to_dict(
         "ZRANGE ZINTER ZPOPMAX ZPOPMIN ZRANGEBYSCORE ZREVRANGE ZREVRANGEBYSCORE "
-        "ZUNION HGETALL XREADGROUP",
+        "ZUNION HGETALL PHGETALL XREADGROUP",
         lambda r, **kwargs: r,
     ),
     **string_keys_to_dict("XREAD XREADGROUP", parse_xread_resp3),
