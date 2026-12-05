@@ -2780,6 +2780,46 @@ class BasicKeyCommands(CommandsProtocol):
         self.delete(name)
 
     @overload
+    def delex(
+        self: SyncClientProtocol,
+        name: KeyT,
+        ifeq: EncodableT | None = None,
+        ifne: EncodableT | None = None,
+    ) -> bool: ...
+
+    @overload
+    def delex(
+        self: AsyncClientProtocol,
+        name: KeyT,
+        ifeq: EncodableT | None = None,
+        ifne: EncodableT | None = None,
+    ) -> Awaitable[bool]: ...
+
+    def delex(
+        self,
+        name: KeyT,
+        ifeq: EncodableT | None = None,
+        ifne: EncodableT | None = None,
+    ) -> bool | Awaitable[bool]:
+        """
+        Delete the string key ``name`` if its value matches a condition, and
+        return whether it was deleted.
+
+        ``ifeq`` deletes the key only if its value equals ``ifeq``.
+
+        ``ifne`` deletes the key only if its value is not ``ifne``.
+
+        Exactly one of ``ifeq`` and ``ifne`` is required.
+
+        For more information see https://valkey.io/commands/delex
+        """
+        if (ifeq is None) == (ifne is None):
+            raise DataError("``delex`` requires exactly one of ``ifeq`` and ``ifne``.")
+        if ifeq is not None:
+            return self.execute_command("DELEX", name, "IFEQ", ifeq)
+        return self.execute_command("DELEX", name, "IFNE", ifne)
+
+    @overload
     def dump(self: SyncClientProtocol, name: KeyT) -> StringTypeT | None: ...
 
     @overload
@@ -3739,6 +3779,8 @@ class BasicKeyCommands(CommandsProtocol):
         get: bool = False,
         exat: AbsExpiryT | None = None,
         pxat: AbsExpiryT | None = None,
+        ifeq: EncodableT | None = None,
+        ifne: EncodableT | None = None,
     ) -> bool | StringTypeT | None: ...
 
     @overload
@@ -3754,6 +3796,8 @@ class BasicKeyCommands(CommandsProtocol):
         get: bool = False,
         exat: AbsExpiryT | None = None,
         pxat: AbsExpiryT | None = None,
+        ifeq: EncodableT | None = None,
+        ifne: EncodableT | None = None,
     ) -> Awaitable[bool | StringTypeT | None]: ...
 
     def set(
@@ -3768,6 +3812,8 @@ class BasicKeyCommands(CommandsProtocol):
         get: bool = False,
         exat: AbsExpiryT | None = None,
         pxat: AbsExpiryT | None = None,
+        ifeq: EncodableT | None = None,
+        ifne: EncodableT | None = None,
     ) -> bool | StringTypeT | None | Awaitable[bool | StringTypeT | None]:
         """
         Set the value at key ``name`` to ``value``
@@ -3793,12 +3839,27 @@ class BasicKeyCommands(CommandsProtocol):
         ``pxat`` sets an expire flag on key ``name`` for ``ex`` milliseconds,
             specified in unix time.
 
+        ``ifeq`` if given, set the value at key ``name`` only if its current
+            value equals ``ifeq``.
+
+        ``ifne`` if given, set the value at key ``name`` only if its current
+            value is not ``ifne``, or the key does not exist.
+
+        ``nx``, ``xx``, ``ifeq`` and ``ifne`` are mutually exclusive. When the
+        condition isn't met, the value isn't set and None is returned, or the
+        old value if ``get`` is True.
+
         For more information see https://valkey.io/commands/set
         """
         params = sum(op is not None for op in [ex, px, exat, pxat])
         if params > 1:
             raise DataError(
                 "``ex``, ``px``, ``exat`` and ``pxat`` are mutually exclusive."
+            )
+        conditions = sum([nx, xx, ifeq is not None, ifne is not None])
+        if conditions > 1:
+            raise DataError(
+                "``nx``, ``xx``, ``ifeq`` and ``ifne`` are mutually exclusive."
             )
         pieces: list[EncodableT] = [name, value]
         options = {}
@@ -3837,6 +3898,10 @@ class BasicKeyCommands(CommandsProtocol):
             pieces.append("NX")
         if xx:
             pieces.append("XX")
+        if ifeq is not None:
+            pieces.extend(["IFEQ", ifeq])
+        if ifne is not None:
+            pieces.extend(["IFNE", ifne])
 
         if get:
             pieces.append("GET")

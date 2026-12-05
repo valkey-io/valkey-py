@@ -689,7 +689,7 @@ def string_keys_to_dict(key_string, callback):
 
 _ValkeyCallbacks = {
     **string_keys_to_dict(
-        "AUTH COPY EXPIRE EXPIREAT HEXISTS HMSET MOVE MSETNX PERSIST PSETEX "
+        "AUTH COPY DELEX EXPIRE EXPIREAT HEXISTS HMSET MOVE MSETNX PERSIST PSETEX "
         "PEXPIRE PEXPIREAT RENAMENX SETEX SETNX SMOVE",
         bool,
     ),

@@ -1786,6 +1786,69 @@ class TestValkeyCommands:
         assert r.get("a") == b"2"
         assert 0 < r.ttl("a") <= 10
 
+    @skip_if_server_version_lt("8.1.0")
+    def test_set_ifeq(self, r):
+        assert r.set("a", "new", ifeq="old") is None
+        assert r.get("a") is None
+        r.set("a", "old")
+        assert r.set("a", "new", ifeq="other") is None
+        assert r.get("a") == b"old"
+        assert r.set("a", "new", ifeq="old") is True
+        assert r.get("a") == b"new"
+        assert r.set("a", "newer", ifeq="new", get=True) == b"new"
+        assert r.get("a") == b"newer"
+
+    @skip_if_server_version_lt("8.1.0")
+    def test_set_ifeq_wrong_type(self, r):
+        r.rpush("a", "1")
+        with pytest.raises(exceptions.ResponseError):
+            r.set("a", "x", ifeq="1")
+
+    @skip_if_server_version_lt("9.2.0")
+    def test_set_ifne(self, r):
+        # A missing key isn't equal to anything, so the value is set.
+        assert r.set("a", "1", ifne="1") is True
+        assert r.set("a", "2", ifne="1") is None
+        assert r.get("a") == b"1"
+        assert r.set("a", "2", ifne="other") is True
+        assert r.get("a") == b"2"
+
+    def test_set_conditions_are_mutually_exclusive(self, r):
+        for conditions in (
+            {"nx": True, "xx": True},
+            {"nx": True, "ifeq": "a"},
+            {"xx": True, "ifne": "a"},
+            {"ifeq": "a", "ifne": "b"},
+        ):
+            with pytest.raises(exceptions.DataError):
+                r.set("a", "1", **conditions)
+
+    @skip_if_server_version_lt("9.2.0")
+    def test_delex(self, r):
+        assert r.delex("a", ifeq="1") is False
+        r.set("a", "1")
+        assert r.delex("a", ifeq="2") is False
+        assert r.delex("a", ifne="1") is False
+        assert r.exists("a") == 1
+        # ifeq can be passed positionally, as in redis-py.
+        assert r.delex("a", "1") is True
+        assert r.exists("a") == 0
+        r.set("a", "1")
+        assert r.delex("a", ifne="2") is True
+        assert r.exists("a") == 0
+
+    @skip_if_server_version_lt("9.2.0")
+    def test_delex_wrong_type(self, r):
+        r.rpush("a", "1")
+        with pytest.raises(exceptions.ResponseError):
+            r.delex("a", ifeq="1")
+
+    def test_delex_requires_one_condition(self, r):
+        with pytest.raises(exceptions.DataError):
+            r.delex("a")
+        with pytest.raises(exceptions.DataError):
+            r.delex("a", ifeq="1", ifne="2")
+
     @skip_if_server_version_lt("6.2.0")
     def test_set_get(self, r):
         assert r.set("a", "True", get=True) is None
