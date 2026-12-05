@@ -1164,6 +1164,69 @@ class TestValkeyCommands:
         assert await r.get("a") == b"2"
         assert 0 < await r.ttl("a") <= 10
 
+    @skip_if_server_version_lt("8.1.0")
+    async def test_set_ifeq(self, r: valkey.Valkey):
+        assert await r.set("a", "new", ifeq="old") is None
+        assert await r.get("a") is None
+        await r.set("a", "old")
+        assert await r.set("a", "new", ifeq="other") is None
+        assert await r.get("a") == b"old"
+        assert await r.set("a", "new", ifeq="old") is True
+        assert await r.get("a") == b"new"
+        assert await r.set("a", "newer", ifeq="new", get=True) == b"new"
+        assert await r.get("a") == b"newer"
+
+    @skip_if_server_version_lt("8.1.0")
+    async def test_set_ifeq_wrong_type(self, r: valkey.Valkey):
+        await r.rpush("a", "1")
+        with pytest.raises(exceptions.ResponseError):
+            await r.set("a", "x", ifeq="1")
+
+    @skip_if_server_version_lt("9.2.0")
+    async def test_set_ifne(self, r: valkey.Valkey):
+        # A missing key isn't equal to anything, so the value is set.
+        assert await r.set("a", "1", ifne="1") is True
+        assert await r.set("a", "2", ifne="1") is None
+        assert await r.get("a") == b"1"
+        assert await r.set("a", "2", ifne="other") is True
+        assert await r.get("a") == b"2"
+
+    async def test_set_conditions_are_mutually_exclusive(self, r: valkey.Valkey):
+        for conditions in (
+            {"nx": True, "xx": True},
+            {"nx": True, "ifeq": "a"},
+            {"xx": True, "ifne": "a"},
+            {"ifeq": "a", "ifne": "b"},
+        ):
+            with pytest.raises(exceptions.DataError):
+                await r.set("a", "1", **conditions)
+
+    @skip_if_server_version_lt("9.2.0")
+    async def test_delex(self, r: valkey.Valkey):
+        assert await r.delex("a", ifeq="1") is False
+        await r.set("a", "1")
+        assert await r.delex("a", ifeq="2") is False
+        assert await r.delex("a", ifne="1") is False
+        assert await r.exists("a") == 1
+        # ifeq can be passed positionally, as in redis-py.
+        assert await r.delex("a", "1") is True
+        assert await r.exists("a") == 0
+        await r.set("a", "1")
+        assert await r.delex("a", ifne="2") is True
+        assert await r.exists("a") == 0
+
+    @skip_if_server_version_lt("9.2.0")
+    async def test_delex_wrong_type(self, r: valkey.Valkey):
+        await r.rpush("a", "1")
+        with pytest.raises(exceptions.ResponseError):
+            await r.delex("a", ifeq="1")
+
+    async def test_delex_requires_one_condition(self, r: valkey.Valkey):
+        with pytest.raises(exceptions.DataError):
+            await r.delex("a")
+        with pytest.raises(exceptions.DataError):
+            await r.delex("a", ifeq="1", ifne="2")
+
     async def test_setex(self, r: valkey.Valkey):
         assert await r.setex("a", 60, "1")
         assert await r.get("a") == b"1"
