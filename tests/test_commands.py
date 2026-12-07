@@ -1715,6 +1715,10 @@ class TestValkeyCommands:
         assert not r.set("a", "2", nx=True)
         assert r["a"] == b"1"
 
+    def test_set_flags_accept_none(self, r):
+        assert r.set("a", "1", nx=None, xx=None) is True
+        assert r["a"] == b"1"
+
     @skip_if_server_version_lt("2.6.0")
     def test_set_xx(self, r):
         assert not r.set("a", "1", xx=True)
@@ -1830,7 +1834,7 @@ class TestValkeyCommands:
         assert r.delex("a", ifeq="2") is False
         assert r.delex("a", ifne="1") is False
         assert r.exists("a") == 1
-        # ifeq can be passed positionally, as in redis-py.
+        # ifeq can be passed positionally.
         assert r.delex("a", "1") is True
         assert r.exists("a") == 0
         r.set("a", "1")

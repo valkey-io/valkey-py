@@ -1116,6 +1116,10 @@ class TestValkeyCommands:
         assert not await r.set("a", "2", nx=True)
         assert await r.get("a") == b"1"
 
+    async def test_set_flags_accept_none(self, r: valkey.Valkey):
+        assert await r.set("a", "1", nx=None, xx=None) is True
+        assert await r.get("a") == b"1"
+
     @skip_if_server_version_lt("2.6.0")
     async def test_set_xx(self, r: valkey.Valkey):
         assert not await r.set("a", "1", xx=True)
@@ -1208,7 +1212,7 @@ class TestValkeyCommands:
         assert await r.delex("a", ifeq="2") is False
         assert await r.delex("a", ifne="1") is False
         assert await r.exists("a") == 1
-        # ifeq can be passed positionally, as in redis-py.
+        # ifeq can be passed positionally.
         assert await r.delex("a", "1") is True
         assert await r.exists("a") == 0
         await r.set("a", "1")

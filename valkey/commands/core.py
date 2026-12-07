@@ -3856,7 +3856,7 @@ class BasicKeyCommands(CommandsProtocol):
             raise DataError(
                 "``ex``, ``px``, ``exat`` and ``pxat`` are mutually exclusive."
             )
-        conditions = sum([nx, xx, ifeq is not None, ifne is not None])
+        conditions = sum([bool(nx), bool(xx), ifeq is not None, ifne is not None])
         if conditions > 1:
             raise DataError(
                 "``nx``, ``xx``, ``ifeq`` and ``ifne`` are mutually exclusive."
