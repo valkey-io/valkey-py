@@ -6421,6 +6421,102 @@ class StreamCommands(CommandsProtocol):
     """
 
     @overload
+    def xackdel(
+        self: SyncClientProtocol,
+        name: KeyT,
+        groupname: GroupT,
+        *ids: StreamIdT,
+        ref_policy: Literal["KEEPREF", "DELREF", "ACKED"] = "KEEPREF",
+    ) -> list[int]: ...
+
+    @overload
+    def xackdel(
+        self: AsyncClientProtocol,
+        name: KeyT,
+        groupname: GroupT,
+        *ids: StreamIdT,
+        ref_policy: Literal["KEEPREF", "DELREF", "ACKED"] = "KEEPREF",
+    ) -> Awaitable[list[int]]: ...
+
+    def xackdel(
+        self,
+        name: KeyT,
+        groupname: GroupT,
+        *ids: StreamIdT,
+        ref_policy: Literal["KEEPREF", "DELREF", "ACKED"] = "KEEPREF",
+    ) -> list[int] | Awaitable[list[int]]:
+        """Acknowledge and delete stream entries, controlling group references.
+
+        Requires Valkey 9.2 or newer.
+
+        Args:
+            name: Stream key.
+            groupname: Consumer group to acknowledge entries for.
+            *ids: One or more stream entry IDs.
+            ref_policy: KEEPREF retains pending references, DELREF removes them
+                from all groups, and ACKED deletes only entries acknowledged
+                by every group.
+
+        Returns:
+            One status per ID: -1 if missing, 1 if deleted (or already absent
+            after acknowledgement), or 2 if references prevent deletion.
+
+        For more information see https://valkey.io/commands/xackdel
+        """
+        if ref_policy not in ("KEEPREF", "DELREF", "ACKED"):
+            raise DataError("ref_policy must be KEEPREF, DELREF, or ACKED")
+        if not ids:
+            raise DataError("At least one stream ID is required")
+        return self.execute_command(
+            "XACKDEL", name, groupname, ref_policy, "IDS", len(ids), *ids
+        )
+
+    @overload
+    def xdelex(
+        self: SyncClientProtocol,
+        name: KeyT,
+        *ids: StreamIdT,
+        ref_policy: Literal["KEEPREF", "DELREF", "ACKED"] = "KEEPREF",
+    ) -> list[int]: ...
+
+    @overload
+    def xdelex(
+        self: AsyncClientProtocol,
+        name: KeyT,
+        *ids: StreamIdT,
+        ref_policy: Literal["KEEPREF", "DELREF", "ACKED"] = "KEEPREF",
+    ) -> Awaitable[list[int]]: ...
+
+    def xdelex(
+        self,
+        name: KeyT,
+        *ids: StreamIdT,
+        ref_policy: Literal["KEEPREF", "DELREF", "ACKED"] = "KEEPREF",
+    ) -> list[int] | Awaitable[list[int]]:
+        """Delete stream entries, controlling consumer-group references.
+
+        Requires Valkey 9.2 or newer.
+
+        Args:
+            name: Stream key.
+            *ids: One or more stream entry IDs.
+            ref_policy: KEEPREF retains pending references, DELREF removes them
+                from all groups, and ACKED deletes only entries acknowledged
+                by every group.
+
+        Returns:
+            One status per ID: -1 if missing, 1 if deleted, or 2 if references
+            prevent deletion.
+
+        For more information see https://valkey.io/commands/xdelex
+        """
+        if ref_policy not in ("KEEPREF", "DELREF", "ACKED"):
+            raise DataError("ref_policy must be KEEPREF, DELREF, or ACKED")
+        if not ids:
+            raise DataError("At least one stream ID is required")
+        return self.execute_command("XDELEX", name, ref_policy, "IDS", len(ids), *ids)
+
+    @overload
     def xack(
         self: SyncClientProtocol, name: KeyT, groupname: GroupT, *ids: StreamIdT
     ) -> int: ...
