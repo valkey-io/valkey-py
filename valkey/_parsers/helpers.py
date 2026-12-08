@@ -596,6 +596,25 @@ def parse_client_kill(response, **options):
     return str_if_bytes(response) == "OK"
 
 
+def parse_management_map(response, **options):
+    if response is None:
+        return None
+    if isinstance(response, dict):
+        return {str_if_bytes(key): value for key, value in response.items()}
+    return pairs_to_dict(response, decode_keys=True)
+
+
+def parse_management_list(response, **options):
+    return [parse_management_map(entry) for entry in response]
+
+
+def parse_acl_getrole(response, **options):
+    data = parse_management_map(response)
+    if data is not None:
+        data["selectors"] = parse_management_list(data["selectors"])
+    return data
+
+
 def parse_acl_getuser(response, **options):
     if response is None:
         return None
@@ -724,6 +743,13 @@ _ValkeyCallbacks = {
     ),
     **string_keys_to_dict("XRANGE XREVRANGE", parse_stream_list),
     "ACL GETUSER": parse_acl_getuser,
+    "ACL GETROLE": parse_acl_getrole,
+    "ACL SETROLE": bool_ok,
+    "ACL ROLES": lambda r: list(map(str_if_bytes, r)),
+    "ACL DIGEST": str_if_bytes,
+    "CONFIG INFO": parse_management_list,
+    "HOTKEYS GET": parse_management_list,
+    "HOTKEYS RESET": bool_ok,
     "ACL LOAD": bool_ok,
     "ACL LOG": parse_acl_log,
     "ACL SETUSER": bool_ok,
