@@ -2856,6 +2856,15 @@ class TestClusterPipeline:
         )
         assert result == [True, b"1", 1, {b"F": b"V"}, True, True, b"2", b"3", 1, 1, 1]
 
+    async def test_zero_cluster_error_retry_attempts(self, r: ValkeyCluster) -> None:
+        """
+        Test that a pipeline is successfully executed when
+        cluster_error_retry_attempts is set to 0.
+        """
+        r.cluster_error_retry_attempts = 0
+        result = await r.pipeline().set("A", 1).get("A").delete("A").execute()
+        assert result == [True, b"1", 1]
+
     async def test_multi_key_operation_with_a_single_slot(
         self, r: ValkeyCluster
     ) -> None:
@@ -2909,14 +2918,14 @@ class TestClusterPipeline:
 
             parse_response_mock.side_effect = parse_response
 
-            # For each ClusterDownError, we launch 4 commands: INFO, CLUSTER SLOTS,
-            # COMMAND, GET. Before any errors, the first 3 commands are already run
+            # For each ClusterDownError, we launch 3 commands: CLUSTER SLOTS,
+            # COMMAND, GET. Before any errors, the first 2 commands are already run
             async with r.pipeline() as pipe:
                 with pytest.raises(ClusterDownError):
                     await pipe.get(key).execute()
                 assert (
                     node.parse_response.await_count
-                    == 3 * r.cluster_error_retry_attempts - 2
+                    == 1 + r.cluster_error_retry_attempts * 3
                 )
 
     async def test_connection_error_not_raised(self, r: ValkeyCluster) -> None:
