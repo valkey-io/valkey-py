@@ -1,10 +1,28 @@
+import socket
 import time
 from unittest import mock
 
 import pytest
 
 import valkey
+from valkey.backoff import NoBackoff
+from valkey.retry import Retry
 from valkey.sentinel import SentinelManagedConnection
+
+
+def test_replica_rotation_continues_on_timeout_error():
+    pool = mock.Mock(is_master=False, check_connection=False)
+    pool.rotate_slaves.return_value = iter([("replica-1", 6379), ("replica-2", 6379)])
+    conn = SentinelManagedConnection(connection_pool=pool, retry=Retry(NoBackoff(), 0))
+    conn._connect = mock.Mock(side_effect=[socket.timeout, mock.Mock()])
+    conn.on_connect = mock.Mock()
+
+    try:
+        conn.connect()
+        assert (conn.host, conn.port) == ("replica-2", 6379)
+    finally:
+        conn.disconnect()
+
 
 DEMOTION_ERROR = (
     "UNBLOCKED force unblock from blocking operation, "
