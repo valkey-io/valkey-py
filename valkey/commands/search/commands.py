@@ -74,12 +74,32 @@ class SearchCommands:
         return dict(zip(it, it))
 
     def _parse_search(self, res, **kwargs):
+        query = kwargs["query"]
+        cursor = None
+        if kwargs.get("has_cursor"):
+            if isinstance(query, Cursor):
+                query.cid = res[1]
+                cursor = query
+            else:
+                cursor = Cursor(res[1])
+            res = res[0]
+
+        if isinstance(query, Cursor):
+            hascontent = True
+            has_payload = False
+            with_scores = False
+        else:
+            hascontent = not query._no_content
+            has_payload = query._with_payloads
+            with_scores = query._with_scores
+
         return Result(
             res,
-            not kwargs["query"]._no_content,
+            hascontent,
             duration=kwargs["duration"],
-            has_payload=kwargs["query"]._with_payloads,
-            with_scores=kwargs["query"]._with_scores,
+            has_payload=has_payload,
+            with_scores=with_scores,
+            cursor=cursor,
         )
 
     def _parse_aggregate(self, res, **kwargs):
@@ -482,7 +502,7 @@ class SearchCommands:
 
     def search(
         self,
-        query: Union[str, Query],
+        query: Union[str, Query, Cursor],
         query_params: Union[Dict[str, Union[str, int, float, bytes]], None] = None,
     ):
         """
@@ -491,21 +511,40 @@ class SearchCommands:
         ### Parameters
 
         - **query**: the search query. Either a text for simple queries with
-                     default parameters, or a Query object for complex queries.
+                     default parameters, a Query object for complex queries, or
+                     a Cursor object to read the next batch of results.
                      See RediSearch's documentation on query format
 
         For more information see `FT.SEARCH <https://valkey.io/commands/ft.search>`_.
         """  # noqa
-        args, query = self._mk_query_args(query, query_params=query_params)
         st = time.time()
-        res = self.execute_command(SEARCH_CMD, *args)
+        if isinstance(query, Cursor):
+            has_cursor = True
+            cmd = [CURSOR_CMD, "READ", self.index_name] + query.build_args()
+            res = self.execute_command(*cmd)
+        else:
+            args, query = self._mk_query_args(query, query_params=query_params)
+            has_cursor = bool(query._cursor)
+            res = self.execute_command(SEARCH_CMD, *args)
 
         if isinstance(res, Pipeline):
             return res
 
         return self._parse_results(
-            SEARCH_CMD, res, query=query, duration=(time.time() - st) * 1000.0
+            SEARCH_CMD,
+            res,
+            query=query,
+            duration=(time.time() - st) * 1000.0,
+            has_cursor=has_cursor,
         )
+
+    def cursor_del(self, cursor: Union[Cursor, int]):
+        """Delete a search or aggregation cursor early.
+
+        For more information see `FT.CURSOR DEL <https://valkey.io/commands/ft.cursor>`_.
+        """
+        cid = cursor.cid if isinstance(cursor, Cursor) else cursor
+        return self.execute_command(CURSOR_CMD, "DEL", self.index_name, cid)
 
     def explain(
         self,
@@ -909,7 +948,7 @@ class AsyncSearchCommands(SearchCommands):
 
     async def search(
         self,
-        query: Union[str, Query],
+        query: Union[str, Query, Cursor],
         query_params: Dict[str, Union[str, int, float]] = None,
     ):
         """
@@ -918,20 +957,31 @@ class AsyncSearchCommands(SearchCommands):
         ### Parameters
 
         - **query**: the search query. Either a text for simple queries with
-                     default parameters, or a Query object for complex queries.
+                     default parameters, a Query object for complex queries, or
+                     a Cursor object to read the next batch of results.
                      See RediSearch's documentation on query format
 
         For more information see `FT.SEARCH <https://valkey.io/commands/ft.search>`_.
         """  # noqa
-        args, query = self._mk_query_args(query, query_params=query_params)
         st = time.time()
-        res = await self.execute_command(SEARCH_CMD, *args)
+        if isinstance(query, Cursor):
+            has_cursor = True
+            cmd = [CURSOR_CMD, "READ", self.index_name] + query.build_args()
+            res = await self.execute_command(*cmd)
+        else:
+            args, query = self._mk_query_args(query, query_params=query_params)
+            has_cursor = bool(query._cursor)
+            res = await self.execute_command(SEARCH_CMD, *args)
 
         if isinstance(res, Pipeline):
             return res
 
         return self._parse_results(
-            SEARCH_CMD, res, query=query, duration=(time.time() - st) * 1000.0
+            SEARCH_CMD,
+            res,
+            query=query,
+            duration=(time.time() - st) * 1000.0,
+            has_cursor=has_cursor,
         )
 
     async def aggregate(
