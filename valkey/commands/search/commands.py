@@ -9,6 +9,7 @@ from ..helpers import get_protocol_version, parse_to_dict
 from ._util import to_string
 from .aggregation import AggregateRequest, AggregateResult, Cursor
 from .document import Document
+from .hybrid import HybridRequest
 from .query import Query
 from .result import Result
 from .suggestion import SuggestionParser
@@ -26,6 +27,7 @@ EXPLAIN_CMD = "FT.EXPLAIN"
 EXPLAINCLI_CMD = "FT.EXPLAINCLI"
 DEL_CMD = "FT.DEL"
 AGGREGATE_CMD = "FT.AGGREGATE"
+HYBRID_CMD = "FT.HYBRID"
 PROFILE_CMD = "FT.PROFILE"
 CURSOR_CMD = "FT.CURSOR"
 SPELLCHECK_CMD = "FT.SPELLCHECK"
@@ -554,6 +556,31 @@ class SearchCommands:
             AGGREGATE_CMD, raw, query=query, has_cursor=has_cursor
         )
 
+    def _build_hybrid_cmd(
+        self,
+        query: Union[HybridRequest, Cursor],
+        query_params: Optional[Dict[str, Union[str, int, float, bytes]]] = None,
+    ):
+        if isinstance(query, HybridRequest):
+            return (
+                [HYBRID_CMD, self.index_name]
+                + query.build_args(query_params=query_params),
+                bool(query._cursor),
+            )
+        if isinstance(query, Cursor):
+            return [CURSOR_CMD, "READ", self.index_name] + query.build_args(), True
+        raise ValueError("Bad query", query)
+
+    def hybrid(
+        self,
+        query: Union[HybridRequest, Cursor],
+        query_params: Optional[Dict[str, Union[str, int, float, bytes]]] = None,
+    ):
+        """Issue a hybrid search query (``FT.HYBRID``)."""
+        cmd, has_cursor = self._build_hybrid_cmd(query, query_params)
+        raw = self.execute_command(*cmd)
+        return self._parse_results(HYBRID_CMD, raw, query=query, has_cursor=has_cursor)
+
     def _get_aggregate_result(
         self, raw: List, query: Union[str, Query, AggregateRequest], has_cursor: bool
     ):
@@ -965,6 +992,16 @@ class AsyncSearchCommands(SearchCommands):
         return self._parse_results(
             AGGREGATE_CMD, raw, query=query, has_cursor=has_cursor
         )
+
+    async def hybrid(
+        self,
+        query: Union[HybridRequest, Cursor],
+        query_params: Optional[Dict[str, Union[str, int, float, bytes]]] = None,
+    ):
+        """Issue an asynchronous hybrid search query (``FT.HYBRID``)."""
+        cmd, has_cursor = self._build_hybrid_cmd(query, query_params)
+        raw = await self.execute_command(*cmd)
+        return self._parse_results(HYBRID_CMD, raw, query=query, has_cursor=has_cursor)
 
     async def spellcheck(self, query, distance=None, include=None, exclude=None):
         """
