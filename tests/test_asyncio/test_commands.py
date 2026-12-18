@@ -117,78 +117,6 @@ class TestResponseCallbacks:
         assert r.response_callbacks["ping"] == r.response_callbacks["PING"]
 
 
-class TestConditionalStringCommandsUnit:
-    """Server-free tests for the arguments SET and DELEX send.
-
-    ``execute_command`` is mocked, so no connection is ever opened.
-    """
-
-    @pytest.fixture()
-    def client(self):
-        client = valkey.Valkey()
-        execute_command = mock.AsyncMock()
-        with mock.patch.object(client, "execute_command", execute_command):
-            yield client, execute_command
-
-    async def test_set_ifeq_args(self, client):
-        c, execute_command = client
-        await c.set("k", "new", ifeq="old")
-        execute_command.assert_awaited_once_with("SET", "k", "new", "IFEQ", "old")
-
-    async def test_set_ifne_args(self, client):
-        c, execute_command = client
-        await c.set("k", "new", ifne="old")
-        execute_command.assert_awaited_once_with("SET", "k", "new", "IFNE", "old")
-
-    async def test_set_ifeq_with_expiry_and_get(self, client):
-        c, execute_command = client
-        await c.set(
-            "k", "new", ex=datetime.timedelta(seconds=10), ifeq=b"old", get=True
-        )
-        execute_command.assert_awaited_once_with(
-            "SET", "k", "new", "EX", 10, "IFEQ", b"old", "GET", get=True
-        )
-
-    async def test_set_positional_arguments_unchanged(self, client):
-        c, execute_command = client
-        await c.set("k", "v", 10, None, True)
-        execute_command.assert_awaited_once_with("SET", "k", "v", "EX", 10, "NX")
-
-    @pytest.mark.parametrize(
-        "conditions",
-        [
-            {"nx": True, "xx": True},
-            {"nx": True, "ifeq": "a"},
-            {"nx": True, "ifne": "a"},
-            {"xx": True, "ifeq": "a"},
-            {"xx": True, "ifne": "a"},
-            {"ifeq": "a", "ifne": "b"},
-        ],
-    )
-    async def test_set_conflicting_conditions_not_sent(self, client, conditions):
-        c, execute_command = client
-        with pytest.raises(exceptions.DataError, match="mutually exclusive"):
-            await c.set("k", "v", **conditions)
-        execute_command.assert_not_called()
-
-    async def test_delex_ifeq_args(self, client):
-        c, execute_command = client
-        await c.delex("k", ifeq="v")
-        execute_command.assert_awaited_once_with("DELEX", "k", "IFEQ", "v")
-
-    async def test_delex_ifne_args(self, client):
-        c, execute_command = client
-        await c.delex("k", ifne=b"v")
-        execute_command.assert_awaited_once_with("DELEX", "k", "IFNE", b"v")
-
-    @pytest.mark.parametrize("conditions", [{}, {"ifeq": "a", "ifne": "b"}])
-    async def test_delex_requires_exactly_one_condition(self, client, conditions):
-        c, execute_command = client
-        with pytest.raises(exceptions.DataError, match="requires exactly one"):
-            await c.delex("k", **conditions)
-        execute_command.assert_not_called()
-
-
 class TestValkeyCommands:
     async def test_command_on_invalid_key_type(self, r: valkey.Valkey):
         await r.lpush("a", "1")
@@ -1302,6 +1230,52 @@ class TestValkeyCommands:
             await r.delex("a")
         with pytest.raises(exceptions.DataError):
             await r.delex("a", ifeq="1", ifne="2")
+
+    @skip_if_server_version_lt("8.1.0")
+    async def test_set_ifeq_with_expiry_and_get(self, r: valkey.Valkey):
+        await r.set("a", "old")
+        assert (
+            await r.set(
+                "a", "new", ex=datetime.timedelta(seconds=10), ifeq=b"old", get=True
+            )
+            == b"old"
+        )
+        assert await r.get("a") == b"new"
+        assert 0 < await r.ttl("a") <= 10
+
+    @skip_if_server_version_lt("8.1.0")
+    async def test_set_ifeq_non_string_comparison_value(self, r: valkey.Valkey):
+        await r.set("a", 1)
+        assert await r.set("a", 2, ifeq=1) is True
+        assert await r.get("a") == b"2"
+        assert await r.set("a", 3, ifeq=b"2") is True
+        assert await r.get("a") == b"3"
+
+    @skip_if_server_version_lt("8.1.0")
+    async def test_set_ifeq_empty_comparison_value(self, r: valkey.Valkey):
+        # An empty string is a valid comparison value, unlike None.
+        await r.set("a", "v")
+        assert await r.set("a", "new", ifeq="") is None
+        assert await r.get("a") == b"v"
+        await r.set("a", "")
+        assert await r.set("a", "new", ifeq="") is True
+        assert await r.get("a") == b"new"
+
+    async def test_set_positional_arguments_unchanged(self, r: valkey.Valkey):
+        # ifeq/ifne are appended after pxat, so positional callers keep working.
+        assert await r.set("a", "v", 10, None, True) is True
+        assert 0 < await r.ttl("a") <= 10
+        assert await r.set("a", "other", 10, None, True) is None
+        assert await r.get("a") == b"v"
+
+    @skip_if_server_version_lt("9.2.0")
+    async def test_delex_empty_comparison_value(self, r: valkey.Valkey):
+        await r.set("a", "v")
+        assert await r.delex("a", ifeq="") is False
+        assert await r.exists("a") == 1
+        await r.set("a", "")
+        assert await r.delex("a", ifeq="") is True
+        assert await r.exists("a") == 0
 
     async def test_setex(self, r: valkey.Valkey):
         assert await r.setex("a", 60, "1")
