@@ -1,4 +1,4 @@
-FROM valkey/valkey:latest AS rss
+FROM valkey/valkey-bundle:latest AS rss
 
 COPY dockers/create_cluster.sh /create_cluster.sh
 COPY dockers/cluster_healthcheck.sh /cluster_healthcheck.sh

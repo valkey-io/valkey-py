@@ -6,7 +6,7 @@ from valkey.commands.json.path import Path
 
 from .conftest import _get_client, assert_resp_response, skip_ifmodversion_lt
 
-pytestmark = pytest.mark.skip
+# pytestmark = pytest.mark.skip
 
 
 @pytest.fixture

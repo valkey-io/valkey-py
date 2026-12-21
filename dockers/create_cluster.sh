@@ -2,6 +2,8 @@
 
 mkdir -p /nodes
 touch /nodes/nodemap
+touch /nodes/valkey.log
+chown valkey:valkey /nodes /nodes/valkey.log
 if [ -z ${START_PORT} ]; then
     START_PORT=16379
 fi
@@ -26,17 +28,17 @@ for PORT in `seq ${START_PORT} ${END_PORT}`; do
 port ${PORT}
 cluster-enabled yes
 daemonize yes
-logfile /valkey.log
+logfile /nodes/valkey.log
 dir /nodes/$PORT
 EOF
 
+  chown -R valkey:valkey /nodes/$PORT
   set -x
-  /usr/local/bin/valkey-server /nodes/$PORT/valkey.conf
-  sleep 1
-  if [ $? -ne 0 ]; then
+  if ! /usr/local/bin/bundle-docker-entrypoint.sh valkey-server /nodes/$PORT/valkey.conf; then
     echo "Valkey failed to start, exiting."
-    continue
+    exit 1
   fi
+  sleep 1
   echo 127.0.0.1:$PORT >> /nodes/nodemap
 done
 if [ -z "${VALKEY_PASSWORD}" ]; then
@@ -44,4 +46,4 @@ if [ -z "${VALKEY_PASSWORD}" ]; then
 else
     echo yes | /usr/local/bin/valkey-cli -a ${VALKEY_PASSWORD} --cluster create `seq -f 127.0.0.1:%g ${START_PORT} ${END_PORT}` --cluster-replicas 1
 fi
-tail -f /valkey.log
+tail -f /nodes/valkey.log

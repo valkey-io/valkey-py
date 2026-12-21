@@ -3,7 +3,7 @@
 services:
 
   valkey:
-    image: valkey/valkey:latest
+    image: valkey/valkey-bundle:latest
     container_name: valkey-standalone
     ports:
       - "6379:6379"
@@ -15,7 +15,7 @@ services:
       timeout: 15s
       start_interval: 1s
       start_period: 10s
-    entrypoint: "/usr/local/bin/docker-entrypoint.sh --enable-debug-command yes --enable-module-command yes"
+    command: ["valkey-server", "--enable-debug-command", "yes", "--enable-module-command", "yes"]
     profiles:
       - standalone
       - sentinel
@@ -23,11 +23,11 @@ services:
       - all
 
   replica:
-    image: valkey/valkey:latest
+    image: valkey/valkey-bundle:latest
     container_name: valkey-replica
     depends_on:
       - valkey
-    entrypoint: "/usr/local/bin/docker-entrypoint.sh --replicaof valkey 6379"
+    command: ["valkey-server", "--replicaof", "valkey", "6379"]
     ports:
       - "6380:6379"
     volumes:
