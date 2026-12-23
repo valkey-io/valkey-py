@@ -5,14 +5,30 @@
 We appreciate your interest in considering contributing to valkey-py.
 Community contributions mean a lot to us.
 
-## Contributions we need
+## Contributions we accept
 
-You may already know how you'd like to contribute, whether it's a fix for a bug you
-encountered, or a new feature your team wants to use.
+Review time is limited, so we want to spend it on changes that people need.
+A pull request should be one of these:
 
-If you don't know where to start, consider improving
-documentation, bug triaging, and writing tutorials are all examples of
-helpful contributions that mean less work for you.
+-   A fix for a problem you ran into while using valkey-py, or a feature you
+    need in your own work.
+-   Work a maintainer has agreed to in an issue, including
+    ["help wanted" issues](https://github.com/valkey-io/valkey-py/issues?q=is%3Aopen+is%3Aissue+label%3A%22help+wanted%22).
+-   Support for new Valkey commands or options.
+-   A correction to the documentation.
+
+Please do not scan the code for bugs, by hand or with an AI tool, and send
+fixes for problems you have not run into. If you find a real bug that way, open
+an issue that shows how it affects users, and wait for a maintainer to agree
+before you send a pull request.
+
+You may use AI tools to write your change. The pull request template asks how
+you ran into the problem: answer that yourself, in your own words. We may close
+pull requests that leave it out or do not fit this policy without reviewing
+them.
+
+This does not apply to security vulnerabilities. Report those as described in
+[SECURITY.md](https://github.com/valkey-io/valkey-py/blob/main/SECURITY.md).
 
 ## Developer Certificate of Origin
 
@@ -70,18 +86,6 @@ If you're contributing code to the Valkey project in any other form, including
 sending a code fragment or patch via private email or public discussion groups,
 you need to ensure that the contribution is in accordance with the DCO.
 
-## Your First Contribution
-
-Unsure where to begin contributing? You can start by looking through
-[help-wanted
-issues](https://github.com/valkey-io/valkey-py/issues?q=is%3Aopen+is%3Aissue+label%3ahelp-wanted).
-
-Never contributed to open source before? Here are a couple of friendly
-tutorials:
-
--   <http://makeapullrequest.com/>
--   <http://www.firsttimersonly.com/>
-
 ## Getting Started
 
 Here's how to get started with your code contribution:
@@ -98,7 +102,7 @@ Here's how to get started with your code contribution:
 
 4.  If you need a development environment, run `make devenv`. This requires Docker and Docker Compose v2.20.2 or newer.
 5.  Run checks appropriate to your change; see [Testing](#testing).
-6.  If you like the change and think the project could use it, send a
+6.  If the change fits [what we accept](#contributions-we-accept), send a
     pull request
 
 To see what else is part of the automation, run `make help`
