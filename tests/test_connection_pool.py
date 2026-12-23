@@ -86,6 +86,51 @@ class TestConnectionPool:
         c2 = pool.get_connection("_")
         assert c1 == c2
 
+    @pytest.mark.timeout(5)
+    @pytest.mark.parametrize(
+        "method, args",
+        [
+            ("get_connection", ("_",)),
+            ("disconnect", ()),
+            ("flush_cache", ()),
+            ("delete_command_from_cache", ("GET",)),
+            ("invalidate_key_from_cache", ("foo",)),
+        ],
+    )
+    def test_pubsub_finalized_while_pool_is_locked(self, method, args):
+        """
+        Garbage collection can run PubSub.__del__, which releases a connection,
+        in the thread that is already holding the pool's lock.
+        """
+        pubsubs = []
+
+        class FinalizingConnection(DummyConnection):
+            def __init__(self, **kwargs):
+                super().__init__(**kwargs)
+                pubsubs.clear()
+
+            def disconnect(self, *args):
+                pubsubs.clear()
+
+            flush_cache = disconnect
+            delete_command_from_cache = disconnect
+            invalidate_key_from_cache = disconnect
+
+            def deregister_connect_callback(self, callback):
+                pass
+
+        pool = self.get_pool(connection_class=FinalizingConnection)
+        connection = pool.get_connection("_")
+        pool.get_connection("_")
+        pubsubs.append(valkey.client.PubSub(pool))
+        pubsubs[0].connection = connection
+
+        getattr(pool, method)(*args)
+
+        assert not pubsubs
+        assert pool._available_connections == [connection]
+        assert connection not in pool._in_use_connections
+
     def test_repr_contains_db_info_tcp(self):
         connection_kwargs = {
             "host": "localhost",
