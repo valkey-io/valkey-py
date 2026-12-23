@@ -1,8 +1,10 @@
 import asyncio
 import logging
+import os
 import re
 import socket
 import ssl
+import tempfile
 
 import pytest
 
@@ -36,8 +38,10 @@ def tcp_address():
 
 
 @pytest.fixture
-def uds_address(tmpdir):
-    return tmpdir / "uds.sock"
+def uds_address():
+    # pytest's tmpdir can exceed the socket path limit on macOS (104 bytes).
+    with tempfile.TemporaryDirectory() as directory:
+        yield os.path.join(directory, "uds.sock")
 
 
 async def test_tcp_connect(tcp_address):

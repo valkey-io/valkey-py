@@ -1,4 +1,5 @@
 import asyncio
+import errno
 import socket
 import types
 from unittest.mock import patch
@@ -538,7 +539,9 @@ async def test_network_connection_failure():
     with pytest.raises(ConnectionError) as e:
         valkey = Valkey(host="127.0.0.1", port=9999)
         await valkey.set("a", "b")
-    assert str(e.value).startswith("Error 111 connecting to 127.0.0.1:9999. Connect")
+    assert str(e.value).startswith(
+        f"Error {errno.ECONNREFUSED} connecting to 127.0.0.1:9999. Connect"
+    )
 
 
 async def test_unix_socket_connection_failure():
