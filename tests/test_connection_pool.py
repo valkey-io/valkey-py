@@ -104,13 +104,19 @@ class TestConnectionPool:
         """
         pubsubs = []
 
+        def finalize():
+            # don't rely on dropping the last reference, as PyPy doesn't
+            # finalize objects immediately
+            while pubsubs:
+                pubsubs.pop().__del__()
+
         class FinalizingConnection(DummyConnection):
             def __init__(self, **kwargs):
                 super().__init__(**kwargs)
-                pubsubs.clear()
+                finalize()
 
             def disconnect(self, *args):
-                pubsubs.clear()
+                finalize()
 
             flush_cache = disconnect
             delete_command_from_cache = disconnect
