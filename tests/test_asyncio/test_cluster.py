@@ -19,7 +19,12 @@ from tests.conftest import (
     skip_unless_arch_bits,
 )
 from valkey._parsers import AsyncCommandsParser
-from valkey.asyncio.cluster import ClusterNode, NodesManager, ValkeyCluster
+from valkey.asyncio.cluster import (
+    ClusterNode,
+    ClusterPipeline,
+    NodesManager,
+    ValkeyCluster,
+)
 from valkey.asyncio.connection import Connection, SSLConnection, async_timeout
 from valkey.asyncio.retry import Retry
 from valkey.backoff import ExponentialBackoff, NoBackoff, default_backoff
@@ -36,6 +41,9 @@ from valkey.exceptions import (
     ResponseError,
     ValkeyClusterException,
     ValkeyError,
+)
+from valkey.exceptions import (
+    TimeoutError as ValkeyTimeoutError,
 )
 from valkey.utils import str_if_bytes
 
@@ -123,7 +131,7 @@ class BlockingDisconnectConnection:
         self._started_event = started_event
         self.is_connected = True
 
-    async def disconnect(self) -> None:
+    async def disconnect(self, nowait: bool = False) -> None:
         if self._started_event is not None:
             self._started_event.set()
         await self._event.wait()
@@ -135,7 +143,7 @@ class FlakyDisconnectConnection:
         self.is_connected = True
         self.calls = 0
 
-    async def disconnect(self) -> None:
+    async def disconnect(self, nowait: bool = False) -> None:
         self.calls += 1
         if self.calls == 1:
             raise RuntimeError("disconnect failed")
@@ -303,6 +311,31 @@ async def moved_redirection_helper(
             assert prev_primary.server_type == REPLICA
 
 
+def assert_closed_without_waiting(connection: mock.AsyncMock) -> None:
+    assert connection.disconnect.await_count >= 1
+    assert all(
+        call == mock.call(nowait=True) for call in connection.disconnect.await_args_list
+    )
+
+
+def add_slow_close_connection(node: ClusterNode) -> mock.AsyncMock:
+    """
+    Add a connection to the node that times out when it is closed with a wait,
+    like a socket whose peer does not finish the TLS or TCP teardown.
+    """
+    connection = mock.AsyncMock(spec=Connection)
+    connection.is_connected = True
+
+    async def disconnect(nowait: bool = False) -> None:
+        if not nowait:
+            raise ValkeyTimeoutError("Timed out closing connection after 1.0")
+        connection.is_connected = False
+
+    connection.disconnect.side_effect = disconnect
+    node._connections.append(connection)
+    return connection
+
+
 class TestClusterPipelineErrorMessages:
     async def test_raise_on_error_message_uses_error_text(self) -> None:
         r = await get_mocked_valkey_client(host=default_host, port=default_port)
@@ -338,6 +371,62 @@ class TestClusterPipelineErrorMessages:
             )
         finally:
             await r.aclose()
+
+
+class TestClusterResetCloseTimeout:
+    """
+    Closing the old connections to recover from an error must not wait for the
+    sockets to close, because a timeout there replaces the original error and
+    ends the retries. These tests need no server.
+    """
+
+    async def test_reset_for_reinitialize_does_not_wait_for_close(self) -> None:
+        r = await get_mocked_valkey_client(host=default_host, port=default_port)
+        connection = add_slow_close_connection(r.get_default_node())
+
+        await r._reset_for_reinitialize()
+
+        assert r._initialize is True
+        assert_closed_without_waiting(connection)
+
+    async def test_aclose_still_waits_for_close(self) -> None:
+        r = await get_mocked_valkey_client(host=default_host, port=default_port)
+        connection = add_slow_close_connection(r.get_default_node())
+
+        with pytest.raises(ValkeyTimeoutError):
+            await r.aclose()
+
+        connection.is_connected = False
+
+    async def test_pipeline_retries_when_closing_old_connections_times_out(
+        self,
+    ) -> None:
+        r = await get_mocked_valkey_client(host=default_host, port=default_port)
+        connection = add_slow_close_connection(r.get_default_node())
+        attempts = 0
+
+        async def execute_once(*args: Any, **kwargs: Any) -> List[Any]:
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                raise ConnectionError("initial pipeline error")
+            return [True]
+
+        try:
+            with (
+                mock.patch.object(
+                    ClusterPipeline, "_execute", side_effect=execute_once
+                ),
+                mock.patch.object(ValkeyCluster, "initialize", mock.AsyncMock()),
+            ):
+                async with r.pipeline() as pipe:
+                    assert await pipe.get("foo").execute() == [True]
+        finally:
+            connection.is_connected = False
+            await r.aclose()
+
+        assert attempts == 2
+        assert_closed_without_waiting(connection)
 
 
 class TestValkeyClusterObj:
