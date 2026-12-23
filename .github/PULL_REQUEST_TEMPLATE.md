@@ -1,3 +1,10 @@
+### How did you run into this?
+
+<!-- Required. Tell us how you use valkey-py and what broke or was missing.
+If a maintainer already agreed to this change, link the issue instead.
+Pull requests without an answer may be closed without review.
+See "Contributions we accept" in CONTRIBUTING.md. -->
+
 ### Pull Request check-list
 
 <!-- Please make sure to review and check all of these items: -->
