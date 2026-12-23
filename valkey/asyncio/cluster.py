@@ -459,8 +459,12 @@ class ValkeyCluster(AbstractValkey, AbstractValkeyCluster, AsyncValkeyClusterCom
             async with self._lock:
                 if not self._initialize:
                     self._initialize = True
-                    await self.nodes_manager.aclose()
-                    await self.nodes_manager.aclose("startup_nodes")
+                    # The connections are being discarded to recover from an
+                    # error. Do not wait for the sockets to finish closing: a
+                    # slow close would otherwise raise a TimeoutError that
+                    # replaces the original error and ends the retry loop.
+                    await self.nodes_manager.aclose(nowait=True)
+                    await self.nodes_manager.aclose("startup_nodes", nowait=True)
 
     async def aclose(self) -> None:
         """Close all connections & client if initialized."""
@@ -1056,9 +1060,9 @@ class ClusterNode:
                     pass
                 break
 
-    async def disconnect(self) -> None:
+    async def disconnect(self, nowait: bool = False) -> None:
         ret = await asyncio.gather(
-            *(connection.disconnect() for connection in self._connections),
+            *(connection.disconnect(nowait=nowait) for connection in self._connections),
             return_exceptions=True,
         )
         exc = next((res for res in ret if isinstance(res, Exception)), None)
@@ -1456,11 +1460,11 @@ class NodesManager:
         # If initialize was called after a MovedError, clear it
         self._moved_exception = None
 
-    async def aclose(self, attr: str = "nodes_cache") -> None:
+    async def aclose(self, attr: str = "nodes_cache", nowait: bool = False) -> None:
         self.default_node = None
         await self._close_pending_node_disconnects()
         await asyncio.gather(
-            *(node.disconnect() for node in getattr(self, attr).values())
+            *(node.disconnect(nowait=nowait) for node in getattr(self, attr).values())
         )
 
     def remap_host_port(self, host: str, port: int) -> Tuple[str, int]:
