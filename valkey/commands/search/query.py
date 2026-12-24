@@ -40,6 +40,7 @@ class Query:
         self._language: Optional[str] = None
         self._expander: Optional[str] = None
         self._dialect: Optional[int] = None
+        self._cursor: List[Union[str, int]] = []
 
     def query_string(self) -> str:
         """Return the query string of this query only."""
@@ -224,6 +225,8 @@ class Query:
             args += ["EXPANDER", self._expander]
         if self._dialect:
             args += ["DIALECT", self._dialect]
+        if self._cursor:
+            args += self._cursor
 
         return args
 
@@ -317,6 +320,23 @@ class Query:
         - **dialect** - dialect version to execute the query under
         """
         self._dialect = dialect
+        return self
+
+    def cursor(
+        self, count: Optional[int] = None, max_idle: Optional[int] = None
+    ) -> "Query":
+        """
+        Enable cursor-based iteration for the search query.
+
+        - **count** - Number of results to return per cursor read
+        - **max_idle** - Maximum idle time for the cursor in milliseconds
+        """
+        args: List[Union[str, int]] = ["WITHCURSOR"]
+        if count is not None:
+            args += ["COUNT", count]
+        if max_idle is not None:
+            args += ["MAXIDLE", max_idle]
+        self._cursor = args
         return self
 
 
