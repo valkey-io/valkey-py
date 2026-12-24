@@ -1605,10 +1605,10 @@ class ClusterPipeline(
             return []
 
         try:
-            for _ in range(self._client.cluster_error_retry_attempts):
+            retry_attempts = self._client.cluster_error_retry_attempts
+            while True:
                 if self._client._initialize:
                     await self._client.initialize()
-
                 try:
                     return await self._execute(
                         self._client,
@@ -1616,18 +1616,18 @@ class ClusterPipeline(
                         raise_on_error=raise_on_error,
                         allow_redirections=allow_redirections,
                     )
-                except BaseException as e:
-                    if type(e) in self.__class__.ERRORS_ALLOW_RETRY:
+                except Exception as e:
+                    if (
+                        type(e) in self.__class__.ERRORS_ALLOW_RETRY
+                        and retry_attempts > 0
+                    ):
                         # Try again with the new cluster setup.
-                        exception = e
+                        retry_attempts -= 1
                         await self._client._reset_for_reinitialize()
                         await asyncio.sleep(0.25)
                     else:
-                        # All other errors should be raised.
                         raise
 
-            # If it fails the configured number of times then raise an exception
-            raise exception
         finally:
             self._command_stack = []
 
