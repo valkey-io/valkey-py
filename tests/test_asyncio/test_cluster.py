@@ -1,10 +1,23 @@
 import asyncio
 import binascii
+import contextlib
+import copy
 import datetime
 import math
 import ssl
 import warnings
-from typing import Any, Awaitable, Callable, Dict, List, Optional, Type, Union
+from typing import (
+    Any,
+    Awaitable,
+    Callable,
+    Dict,
+    Iterator,
+    List,
+    Optional,
+    Tuple,
+    Type,
+    Union,
+)
 from urllib.parse import urlparse
 
 import pytest
@@ -311,6 +324,51 @@ async def moved_redirection_helper(
             assert prev_primary.server_type == REPLICA
 
 
+@contextlib.contextmanager
+def mocked_cluster_initialize() -> Iterator[None]:
+    """
+    Let ValkeyCluster.initialize rebuild the nodes and the slots cache from
+    default_cluster_slots, like get_mocked_valkey_client, but at any time.
+    """
+
+    async def execute_command(self: ClusterNode, *args: Any, **kwargs: Any) -> Any:
+        assert args[0] == "CLUSTER SLOTS"
+        return copy.deepcopy(default_cluster_slots)
+
+    with (
+        mock.patch.object(
+            ClusterNode, "execute_command", autospec=True, side_effect=execute_command
+        ),
+        mock.patch.object(AsyncCommandsParser, "initialize", mock.AsyncMock()),
+    ):
+        yield
+
+
+def add_in_flight_connection(
+    node: ClusterNode,
+) -> Tuple[asyncio.Event, asyncio.Event]:
+    """
+    Replace the node's connection with one that waits for a response until
+    the returned fail event is set, and then reports that it was closed.
+    Return the started and the fail event.
+    """
+    started, fail = asyncio.Event(), asyncio.Event()
+
+    async def read_response(*args: Any, **kwargs: Any) -> Any:
+        started.set()
+        await fail.wait()
+        raise ConnectionError("Connection closed by server.")
+
+    connection = mock.AsyncMock(spec=Connection)
+    connection.is_connected = True
+    connection.read_response.side_effect = read_response
+    connection._get_from_local_cache.return_value = None
+    while node._free:
+        node._free.pop()
+    node._free.append(connection)
+    return started, fail
+
+
 def assert_closed_without_waiting(connection: mock.AsyncMock) -> None:
     assert connection.disconnect.await_count >= 1
     assert all(
@@ -427,6 +485,78 @@ class TestClusterResetCloseTimeout:
 
         assert attempts == 2
         assert_closed_without_waiting(connection)
+
+
+class TestClusterLateFailureAfterRecovery:
+    """
+    The reset for recovery does not wait for the old sockets to close, so a
+    command or pipeline that was in flight on a discarded connection can fail
+    after the cluster was initialized again. That late failure belongs to the
+    discarded connection and must not reset the new connections. These tests
+    need no server.
+    """
+
+    async def test_late_command_failure_does_not_reset_new_connections(
+        self,
+    ) -> None:
+        r = await get_mocked_valkey_client(
+            host=default_host, port=default_port, cluster_error_retry_attempts=0
+        )
+        old_node = r.get_node_from_key("foo")
+        started, fail = add_in_flight_connection(old_node)
+        task = asyncio.create_task(r.get("foo"))
+        await started.wait()
+
+        await r._reset_for_reinitialize()
+        with mocked_cluster_initialize():
+            await r.initialize()
+        assert r._initialize is False
+        assert r.get_node_from_key("foo") is not old_node
+
+        fail.set()
+        with pytest.raises(ConnectionError):
+            await task
+
+        assert r._initialize is False
+        assert old_node.name in r.nodes_manager.startup_nodes
+        await r.aclose()
+
+    async def test_command_failure_on_current_node_resets(self) -> None:
+        r = await get_mocked_valkey_client(
+            host=default_host, port=default_port, cluster_error_retry_attempts=0
+        )
+        node = r.get_node_from_key("foo")
+        mock_node_resp_exc(node, ConnectionError("Connection closed by server."))
+
+        with pytest.raises(ConnectionError):
+            await r.get("foo")
+
+        assert r._initialize is True
+        assert node.name not in r.nodes_manager.startup_nodes
+
+    async def test_late_pipeline_failure_does_not_reset_new_connections(
+        self,
+    ) -> None:
+        r = await get_mocked_valkey_client(
+            host=default_host, port=default_port, cluster_error_retry_attempts=1
+        )
+        old_node = r.get_node_from_key("foo")
+        started, fail = add_in_flight_connection(old_node)
+        task = asyncio.create_task(r.pipeline().get("foo").execute())
+        await started.wait()
+
+        await r._reset_for_reinitialize()
+        with mocked_cluster_initialize():
+            await r.initialize()
+        assert r._initialize is False
+        assert r.get_node_from_key("foo") is not old_node
+
+        fail.set()
+        with pytest.raises(ConnectionError):
+            await task
+
+        assert r._initialize is False
+        await r.aclose()
 
 
 class TestValkeyClusterObj:
