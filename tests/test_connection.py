@@ -1,3 +1,4 @@
+import errno
 import socket
 import types
 from unittest import mock
@@ -336,7 +337,10 @@ def test_network_connection_failure():
     with pytest.raises(ConnectionError) as e:
         valkey = Valkey(port=9999)
         valkey.set("a", "b")
-    assert str(e.value) == "Error 111 connecting to localhost:9999. Connection refused."
+    assert (
+        str(e.value) == f"Error {errno.ECONNREFUSED} connecting to localhost:9999. "
+        "Connection refused."
+    )
 
 
 def test_unix_socket_connection_failure():

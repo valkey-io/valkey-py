@@ -5,8 +5,7 @@ import sys
 import threading
 import weakref
 from abc import abstractmethod
-from collections.abc import Callable, Iterable, Sequence
-from itertools import chain
+from collections.abc import Callable, Sequence
 
 # We need to explicitly import `getpid` from `os` instead of importing `os`. The
 # reason for that is that Valkey class contains a __del__ method that causes the
@@ -1081,7 +1080,10 @@ class ConnectionPool:
         )
 
     def reset(self) -> None:
-        self._lock = threading.Lock()
+        # this lock must be reentrant: garbage collection can run
+        # PubSub.__del__, which calls release(), in a thread that already
+        # holds it.
+        self._lock = threading.RLock()
         self._created_connections = 0
         self._available_connections: list[Connection] = []
         self._in_use_connections: set[Connection] = set()
@@ -1230,12 +1232,11 @@ class ConnectionPool:
         """
         self._checkpid()
         with self._lock:
+            # iterate over a copy, as release() can be called during the loop
+            # (see reset())
+            connections = [*self._available_connections]
             if inuse_connections:
-                connections: Iterable[Connection] = chain(
-                    self._available_connections, self._in_use_connections
-                )
-            else:
-                connections = self._available_connections
+                connections += self._in_use_connections
 
             for connection in connections:
                 connection.disconnect()
@@ -1254,21 +1255,21 @@ class ConnectionPool:
     def flush_cache(self):
         self._checkpid()
         with self._lock:
-            connections = chain(self._available_connections, self._in_use_connections)
+            connections = [*self._available_connections, *self._in_use_connections]
             for connection in connections:
                 connection.flush_cache()
 
     def delete_command_from_cache(self, command: str):
         self._checkpid()
         with self._lock:
-            connections = chain(self._available_connections, self._in_use_connections)
+            connections = [*self._available_connections, *self._in_use_connections]
             for connection in connections:
                 connection.delete_command_from_cache(command)
 
     def invalidate_key_from_cache(self, key: str):
         self._checkpid()
         with self._lock:
-            connections = chain(self._available_connections, self._in_use_connections)
+            connections = [*self._available_connections, *self._in_use_connections]
             for connection in connections:
                 connection.invalidate_key_from_cache(key)
 

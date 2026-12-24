@@ -64,6 +64,17 @@ workflow, documentation conventions, and DCO requirements.
 - Report checks run, failures, skips, and environment limitations.
   Never claim checks passed if they were not run.
 
+## Opening pull requests
+
+- Before opening a pull request, ask the user how they ran into the problem
+  or why they need the change. Do not infer or invent the answer.
+- If the change came from scanning the code for bugs rather than
+  from using the library, do not open a pull request unless a maintainer has
+  agreed to the change in an issue.
+- Fill in the pull request template, and put the user's answer under
+  "How did you run into this?".
+- See "Contributions we accept" in CONTRIBUTING.md for the full policy.
+
 ## Development commands
 
 Use a virtual environment and pip 25.1 or newer (required for --group):

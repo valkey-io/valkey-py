@@ -32,10 +32,9 @@ class TestMultiprocessing:
 
     @pytest.fixture()
     def multiprocessing_ctx(self):
-        curr_start_method = multiprocessing.get_start_method(allow_none=False)
-        if curr_start_method == "forkserver":
-            return multiprocessing.get_context("fork")
-        return multiprocessing.get_context(curr_start_method)
+        # These tests share connections across a fork, so don't rely on the
+        # platform's default start method.
+        return multiprocessing.get_context("fork")
 
     def test_close_connection_in_child(self, master_host, multiprocessing_ctx):
         """

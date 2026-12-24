@@ -1853,6 +1853,50 @@ class TestValkeyCommands:
         with pytest.raises(exceptions.DataError):
             r.delex("a", ifeq="1", ifne="2")
 
+    @skip_if_server_version_lt("8.1.0")
+    def test_set_ifeq_with_expiry_and_get(self, r):
+        r.set("a", "old")
+        assert (
+            r.set("a", "new", ex=datetime.timedelta(seconds=10), ifeq=b"old", get=True)
+            == b"old"
+        )
+        assert r.get("a") == b"new"
+        assert 0 < r.ttl("a") <= 10
+
+    @skip_if_server_version_lt("8.1.0")
+    def test_set_ifeq_non_string_comparison_value(self, r):
+        r.set("a", 1)
+        assert r.set("a", 2, ifeq=1) is True
+        assert r.get("a") == b"2"
+        assert r.set("a", 3, ifeq=b"2") is True
+        assert r.get("a") == b"3"
+
+    @skip_if_server_version_lt("8.1.0")
+    def test_set_ifeq_empty_comparison_value(self, r):
+        # An empty string is a valid comparison value, unlike None.
+        r.set("a", "v")
+        assert r.set("a", "new", ifeq="") is None
+        assert r.get("a") == b"v"
+        r.set("a", "")
+        assert r.set("a", "new", ifeq="") is True
+        assert r.get("a") == b"new"
+
+    def test_set_positional_arguments_unchanged(self, r):
+        # ifeq/ifne are appended after pxat, so positional callers keep working.
+        assert r.set("a", "v", 10, None, True) is True
+        assert 0 < r.ttl("a") <= 10
+        assert r.set("a", "other", 10, None, True) is None
+        assert r.get("a") == b"v"
+
+    @skip_if_server_version_lt("9.2.0")
+    def test_delex_empty_comparison_value(self, r):
+        r.set("a", "v")
+        assert r.delex("a", ifeq="") is False
+        assert r.exists("a") == 1
+        r.set("a", "")
+        assert r.delex("a", ifeq="") is True
+        assert r.exists("a") == 0
+
     @skip_if_server_version_lt("6.2.0")
     def test_set_get(self, r):
         assert r.set("a", "True", get=True) is None
