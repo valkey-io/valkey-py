@@ -836,12 +836,18 @@ class ValkeyCluster(AbstractValkey, AbstractValkeyCluster, AsyncValkeyClusterCom
             except (ConnectionError, TimeoutError):
                 # Connection retries are being handled in the node's
                 # Retry object.
-                # Remove the failed node from the startup nodes before we try
-                # to reinitialize the cluster
-                self.nodes_manager.startup_nodes.pop(target_node.name, None)
-                # Hard force of reinitialize of the node/slots setup
-                # and try again with the new setup
-                await self._reset_for_reinitialize()
+                # The cluster may have been initialized again while this
+                # command was in flight, because the reset for recovery does
+                # not wait for the old sockets to close. Then the failure
+                # belongs to a discarded connection, and the new nodes must
+                # not be touched.
+                if self.nodes_manager.nodes_cache.get(target_node.name) is target_node:
+                    # Remove the failed node from the startup nodes before we
+                    # try to reinitialize the cluster
+                    self.nodes_manager.startup_nodes.pop(target_node.name, None)
+                    # Hard force of reinitialize of the node/slots setup
+                    # and try again with the new setup
+                    await self._reset_for_reinitialize()
                 raise
             except ClusterDownError:
                 # ClusterDownError can occur during a failover and to get
@@ -1613,6 +1619,8 @@ class ClusterPipeline(
                 if self._client._initialize:
                     await self._client.initialize()
 
+                # Initializing the cluster replaces the slots cache.
+                slots_cache = self._client.nodes_manager.slots_cache
                 try:
                     return await self._execute(
                         self._client,
@@ -1624,7 +1632,13 @@ class ClusterPipeline(
                     if type(e) in self.__class__.ERRORS_ALLOW_RETRY:
                         # Try again with the new cluster setup.
                         exception = e
-                        await self._client._reset_for_reinitialize()
+                        # The cluster may have been initialized again while
+                        # the pipeline was in flight, because the reset for
+                        # recovery does not wait for the old sockets to close.
+                        # Then the failure belongs to a discarded connection,
+                        # and the new connections must not be reset.
+                        if self._client.nodes_manager.slots_cache is slots_cache:
+                            await self._client._reset_for_reinitialize()
                         await asyncio.sleep(0.25)
                     else:
                         # All other errors should be raised.
