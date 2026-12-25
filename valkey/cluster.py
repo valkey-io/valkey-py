@@ -288,6 +288,7 @@ class AbstractValkeyCluster:
                 "COMMAND LIST",
                 "COMMAND GETKEYS",
                 "CONFIG GET",
+                "CONFIG INFO",
                 "DEBUG",
                 "RANDOMKEY",
                 "READONLY",
@@ -321,6 +322,11 @@ class AbstractValkeyCluster:
             ],
             PRIMARIES,
         ),
+        dict.fromkeys(
+            ["ACL SETROLE", "ACL GETROLE", "ACL DELROLE", "ACL ROLES", "ACL DIGEST"],
+            ALL_NODES,
+        ),
+        dict.fromkeys(["HOTKEYS GET", "HOTKEYS RESET"], PRIMARIES),
         dict.fromkeys(["FUNCTION DUMP"], RANDOM),
         dict.fromkeys(
             [
