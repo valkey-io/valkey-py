@@ -2,6 +2,7 @@ import argparse
 import math
 import time
 from collections.abc import Callable
+from contextlib import contextmanager
 from typing import TypeVar
 from unittest import mock
 from unittest.mock import Mock
@@ -523,3 +524,22 @@ def assert_resp_response_in(r, response, resp2_expected, resp3_expected):
         assert response in resp2_expected
     else:
         assert response in resp3_expected
+
+
+@contextmanager
+def disconnect_after_sending(name):
+    """
+    Close the connection on our side right after it has sent the command `name`.
+    Yields a list that gets an item each time this happens.
+    """
+    send_packed_command = Connection.send_packed_command
+    sent = []
+
+    def send_and_disconnect(self, command, check_health=True):
+        send_packed_command(self, command, check_health)
+        if name in b"".join(command):
+            sent.append(name)
+            self.disconnect()
+
+    with mock.patch.object(Connection, "send_packed_command", send_and_disconnect):
+        yield sent

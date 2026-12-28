@@ -22,7 +22,13 @@ from typing import (
     overload,
 )
 
-from valkey.exceptions import ConnectionError, DataError, NoScriptError, ValkeyError
+from valkey.exceptions import (
+    ConnectionClosedError,
+    ConnectionError,
+    DataError,
+    NoScriptError,
+    ValkeyError,
+)
 from valkey.typing import (
     AbsExpiryT,
     ACLGetUserData,
@@ -2139,6 +2145,9 @@ class ManagementCommands(CommandsProtocol):
             args.append("ABORT")
         try:
             self.execute_command(*args, **kwargs)
+        except ConnectionClosedError:
+            # closed on our side, the server may not have shut down
+            raise
         except ConnectionError:
             # a ConnectionError here is expected
             return

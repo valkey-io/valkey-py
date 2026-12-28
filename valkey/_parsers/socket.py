@@ -4,7 +4,7 @@ import socket
 from io import SEEK_END
 from typing import Optional, Union
 
-from ..exceptions import ConnectionError, TimeoutError
+from ..exceptions import ConnectionClosedError, ConnectionError, TimeoutError
 from ..utils import SSL_AVAILABLE
 
 NONBLOCKING_EXCEPTION_ERROR_NUMBERS = {BlockingIOError: errno.EWOULDBLOCK}
@@ -21,6 +21,7 @@ if SSL_AVAILABLE:
 NONBLOCKING_EXCEPTIONS = tuple(NONBLOCKING_EXCEPTION_ERROR_NUMBERS.keys())
 
 SERVER_CLOSED_CONNECTION_ERROR = "Connection closed by server."
+CLIENT_CLOSED_CONNECTION_ERROR = "Connection closed by the client."
 SENTINEL = object()
 
 SYM_CRLF = b"\r\n"
@@ -34,6 +35,7 @@ class SocketBuffer:
         self.socket_read_size = socket_read_size
         self.socket_timeout = socket_timeout
         self._buffer = io.BytesIO()
+        self.closed = False
 
     def unread_bytes(self) -> int:
         """
@@ -58,11 +60,15 @@ class SocketBuffer:
         buf = self._buffer
         current_pos = buf.tell()
         buf.seek(0, SEEK_END)
-        if custom_timeout:
-            sock.settimeout(timeout)
         try:
+            if custom_timeout:
+                sock.settimeout(timeout)
             while True:
                 data = self._sock.recv(socket_read_size)
+                # Discard what was read during a disconnect: once an SSLSocket is
+                # shut down, recv() returns the raw encrypted data.
+                if self.closed:
+                    raise ConnectionClosedError(CLIENT_CLOSED_CONNECTION_ERROR)
                 # an empty string indicates the server shutdown the socket
                 if isinstance(data, bytes) and len(data) == 0:
                     raise ConnectionError(SERVER_CLOSED_CONNECTION_ERROR)
@@ -74,10 +80,15 @@ class SocketBuffer:
                     continue
                 return True
         except socket.timeout:
+            # closing the socket can also look like a timeout
+            if self.closed:
+                raise ConnectionClosedError(CLIENT_CLOSED_CONNECTION_ERROR)
             if raise_on_timeout:
                 raise TimeoutError("Timeout reading from socket")
             return False
         except NONBLOCKING_EXCEPTIONS as ex:
+            if self.closed:
+                raise ConnectionClosedError(CLIENT_CLOSED_CONNECTION_ERROR)
             # if we're in nonblocking mode and the recv raises a
             # blocking error, simply return False indicating that
             # there's no data to be read. otherwise raise the
@@ -86,15 +97,24 @@ class SocketBuffer:
             if not raise_on_timeout and ex.errno == allowed:
                 return False
             raise ConnectionError(f"Error while reading from socket: {ex.args}")
+        except (AttributeError, OSError, ValueError):
+            # The socket was closed in the meantime. AttributeError and ValueError
+            # come from SSLSocket.
+            if self.closed:
+                raise ConnectionClosedError(CLIENT_CLOSED_CONNECTION_ERROR)
+            raise
         finally:
             buf.seek(current_pos)
-            if custom_timeout:
+            if custom_timeout and not self.closed:
                 sock.settimeout(self.socket_timeout)
 
     def can_read(self, timeout: float) -> bool:
-        return bool(self.unread_bytes()) or self._read_from_socket(
+        can_read = bool(self.unread_bytes()) or self._read_from_socket(
             timeout=timeout, raise_on_timeout=False
         )
+        if self.closed:
+            raise ConnectionClosedError(CLIENT_CLOSED_CONNECTION_ERROR)
+        return can_read
 
     def read(self, length: int) -> bytes:
         length = length + 2  # make sure to read the \r\n terminator
@@ -149,14 +169,11 @@ class SocketBuffer:
         self._buffer.seek(0)
 
     def close(self) -> None:
-        try:
-            self._buffer.close()
-        except Exception:
-            # issue #633 suggests the purge/close somehow raised a
-            # BadFileDescriptor error. Perhaps the client ran out of
-            # memory or something else? It's probably OK to ignore
-            # any error being raised from purge/close since we're
-            # removing the reference to the instance below.
-            pass
-        self._buffer = None
-        self._sock = None
+        """
+        Stop reading from the socket. Must be called before closing the socket.
+
+        Another thread may be using the buffer, as ConnectionPool.disconnect()
+        closes connections that are in use. So don't touch the buffer itself:
+        closing a BytesIO that is in use can crash free-threaded Python.
+        """
+        self.closed = True

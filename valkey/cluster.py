@@ -20,6 +20,7 @@ from valkey.exceptions import (
     ClusterCrossSlotError,
     ClusterDownError,
     ClusterError,
+    ConnectionClosedError,
     ConnectionError,
     DataError,
     MasterDownError,
@@ -1158,7 +1159,7 @@ class ValkeyCluster(AbstractValkeyCluster, ValkeyClusterCommands):
                     if keys:
                         connection._add_to_local_cache(args, response, keys)
                     return response
-            except AuthenticationError:
+            except (AuthenticationError, ConnectionClosedError):
                 raise
             except (ConnectionError, TimeoutError) as e:
                 # Connection retries are being handled in the node's
@@ -2115,7 +2116,13 @@ class ClusterPipeline(ValkeyCluster):
                     allow_redirections=allow_redirections,
                 )
             except (ClusterDownError, ConnectionError) as e:
-                if retry_attempts > 0:
+                # The error may come from another command, so check all of them:
+                # a command must not run again after a disconnect on our side.
+                closed = any(
+                    isinstance(error, ConnectionClosedError)
+                    for error in (e, *(c.result for c in stack))
+                )
+                if retry_attempts > 0 and not closed:
                     # Try again with the new cluster setup. All other errors
                     # should be raised.
                     retry_attempts -= 1
@@ -2245,6 +2252,7 @@ class ClusterPipeline(ValkeyCluster):
                 c
                 for c in attempt
                 if isinstance(c.result, ClusterPipeline.ERRORS_ALLOW_RETRY)
+                and not isinstance(c.result, ConnectionClosedError)
             ),
             key=lambda x: x.position,
         )

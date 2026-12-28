@@ -1,4 +1,5 @@
-from unittest.mock import patch
+import socket
+from unittest.mock import Mock, patch
 
 import pytest
 
@@ -7,13 +8,15 @@ from valkey.client import Valkey
 from valkey.connection import Connection, UnixDomainSocketConnection
 from valkey.exceptions import (
     BusyLoadingError,
+    ConnectionClosedError,
     ConnectionError,
     ReadOnlyError,
     TimeoutError,
 )
 from valkey.retry import Retry
+from valkey.utils import LIBVALKEY_AVAILABLE
 
-from .conftest import _get_client
+from .conftest import _get_client, disconnect_after_sending
 
 
 class BackoffMock(AbstractBackoff):
@@ -111,6 +114,17 @@ class TestRetry:
         assert self.actual_failures == 1 + retries
         assert backoff.reset_calls == 1
         assert backoff.calls == retries
+
+    def test_no_retry_when_closed_by_client(self):
+        def do():
+            self.actual_attempts += 1
+            raise ConnectionClosedError()
+
+        with pytest.raises(ConnectionClosedError):
+            Retry(NoBackoff(), 3).call_with_retry(do, self._fail)
+
+        assert self.actual_attempts == 1
+        assert self.actual_failures == 0
 
     def test_infinite_retry(self):
         backoff = BackoffMock()
@@ -220,3 +234,58 @@ class TestValkeyClientRetry:
         assert exist_conn.retry._retries == new_retry_policy._retries
         new_conn = r.connection_pool.get_connection("_")
         assert new_conn.retry._retries == new_retry_policy._retries
+
+
+@pytest.mark.skipif(LIBVALKEY_AVAILABLE, reason="PythonParser only")
+@pytest.mark.onlynoncluster
+class TestDisconnectIsNotRetried:
+    """
+    A connection can be closed by ConnectionPool.disconnect() in another thread.
+    The async client reports this differently.
+    """
+
+    @pytest.fixture()
+    def r(self, request):
+        with _get_client(
+            Valkey,
+            request,
+            retry=Retry(NoBackoff(), 3),
+            retry_on_error=[ConnectionError],
+        ) as r:
+            yield r
+
+    def test_command(self, r):
+        with disconnect_after_sending(b"RPUSH") as sent:
+            with pytest.raises(ConnectionClosedError):
+                r.rpush("list", 1)
+        assert len(sent) == 1
+
+    @pytest.mark.parametrize("transaction", [True, False])
+    def test_pipeline(self, r, transaction):
+        with disconnect_after_sending(b"RPUSH") as sent:
+            with pytest.raises(ConnectionClosedError):
+                r.pipeline(transaction).rpush("list", 1).execute()
+        assert len(sent) == 1
+
+    def test_shutdown(self, r):
+        # don't really shut down the server
+        with patch.object(r, "execute_command", side_effect=ConnectionClosedError):
+            with pytest.raises(ConnectionClosedError):
+                r.shutdown()
+
+    @pytest.mark.parametrize("block", [True, False])
+    def test_pubsub(self, r, block):
+        p = r.pubsub()
+        p.subscribe("foo")
+        p.parse_response()
+        conn = p.connection
+
+        def recv(_):
+            r.connection_pool.disconnect()
+            raise socket.timeout
+
+        conn._parser._buffer._sock = Mock(recv=recv)
+        with pytest.raises(ConnectionClosedError):
+            p.parse_response(block=block)
+        assert conn._sock is None
+        p.close()

@@ -9,6 +9,19 @@ class ConnectionError(ValkeyError):
     pass
 
 
+class ConnectionClosedError(ConnectionError):
+    """
+    The connection was closed on our side while a response was being read, for
+    example by ``ConnectionPool.disconnect()`` in another thread, or by another
+    thread that got an error on the same connection. The client does not retry
+    after this error, as the server may have executed the command.
+
+    Only raised by the Python parser, not when libvalkey is used.
+    """
+
+    pass
+
+
 class TimeoutError(ValkeyError):
     pass
 

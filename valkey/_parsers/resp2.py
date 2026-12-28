@@ -1,28 +1,41 @@
 from typing import Any, Union
 
-from ..exceptions import ConnectionError, InvalidResponse, ResponseError
+from ..exceptions import (
+    ConnectionClosedError,
+    ConnectionError,
+    InvalidResponse,
+    ResponseError,
+)
 from ..typing import EncodableT
 from .base import _AsyncRESPBase, _RESPBase
-from .socket import SERVER_CLOSED_CONNECTION_ERROR
+from .socket import CLIENT_CLOSED_CONNECTION_ERROR, SERVER_CLOSED_CONNECTION_ERROR
 
 
 class _RESP2Parser(_RESPBase):
     """RESP2 protocol implementation"""
 
     def read_response(self, disable_decoding=False):
-        pos = self._buffer.get_pos() if self._buffer else None
+        # Use one buffer for the whole response: another thread may disconnect and
+        # even reconnect in the meantime.
+        buffer = self._buffer
+        if buffer is None:
+            raise ConnectionClosedError(CLIENT_CLOSED_CONNECTION_ERROR)
+        pos = buffer.get_pos()
         try:
-            result = self._read_response(disable_decoding=disable_decoding)
+            result = self._read_response(buffer, disable_decoding=disable_decoding)
         except BaseException:
-            if self._buffer:
-                self._buffer.rewind(pos)
+            buffer.rewind(pos)
             raise
         else:
-            self._buffer.purge()
+            # Don't return a response that was completed after a disconnect. A
+            # PubSub would go on and reconnect a connection it has given up.
+            if buffer.closed:
+                raise ConnectionClosedError(CLIENT_CLOSED_CONNECTION_ERROR)
+            buffer.purge()
             return result
 
-    def _read_response(self, disable_decoding=False):
-        raw = self._buffer.readline()
+    def _read_response(self, buffer, disable_decoding=False):
+        raw = buffer.readline()
         if not raw:
             raise ConnectionError(SERVER_CLOSED_CONNECTION_ERROR)
 
@@ -51,13 +64,13 @@ class _RESP2Parser(_RESPBase):
         elif byte == b"$" and response == b"-1":
             return None
         elif byte == b"$":
-            response = self._buffer.read(int(response))
+            response = buffer.read(int(response))
         # multi-bulk response
         elif byte == b"*" and response == b"-1":
             return None
         elif byte == b"*":
             response = [
-                self._read_response(disable_decoding=disable_decoding)
+                self._read_response(buffer, disable_decoding=disable_decoding)
                 for i in range(int(response))
             ]
         else:
