@@ -2410,6 +2410,14 @@ class TestValkeyCommands:
         assert r.sismember("a", "2")
         assert r.sismember("a", "3")
         assert not r.sismember("a", "4")
+        assert not r.sismember("missing", "1")
+
+    @skip_if_server_version_lt("9.2.0")
+    def test_sismember_xx(self, r):
+        r.sadd("a", "1", "2", "3")
+        assert r.sismember("a", "1", xx=True) == 1
+        assert r.sismember("a", "4", xx=True) == 0
+        assert r.sismember("missing", "1", xx=True) == -1
 
     def test_smembers(self, r):
         r.sadd("a", "1", "2", "3")

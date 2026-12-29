@@ -1681,6 +1681,14 @@ class TestValkeyCommands:
         assert await r.sismember("a", "2")
         assert await r.sismember("a", "3")
         assert not await r.sismember("a", "4")
+        assert not await r.sismember("missing", "1")
+
+    @skip_if_server_version_lt("9.2.0")
+    async def test_sismember_xx(self, r: valkey.Valkey):
+        await r.sadd("a", "1", "2", "3")
+        assert await r.sismember("a", "1", xx=True) == 1
+        assert await r.sismember("a", "4", xx=True) == 0
+        assert await r.sismember("missing", "1", xx=True) == -1
 
     async def test_smembers(self, r: valkey.Valkey):
         await r.sadd("a", "1", "2", "3")
