@@ -27,6 +27,8 @@ from tests.test_pubsub import (
     UNICODE_CHANNEL,
     UNICODE_PATTERN,
 )
+from valkey.asyncio.retry import Retry
+from valkey.backoff import ConstantBackoff
 from valkey.exceptions import ConnectionError
 from valkey.typing import EncodableT
 from valkey.utils import LIBVALKEY_AVAILABLE
@@ -709,6 +711,111 @@ class TestPubSubTimeouts:
         await p.subscribe(FOO)
         assert await wait_for_message(p) == make_message("subscribe", FOO, 1)
         assert await p.get_message(timeout=0.01) is None
+
+
+@pytest.mark.onlynoncluster
+class TestPubSubCloseWhileListening:
+    """
+    The connection is back in the pool after aclose(), so a task that is still
+    listening must not use it again, even if it is allowed to retry.
+    """
+
+    @pytest_asyncio.fixture()
+    async def p(self, create_valkey):
+        r = await create_valkey(
+            retry=Retry(ConstantBackoff(0.01), 3), retry_on_error=[ConnectionError]
+        )
+        p = r.pubsub()
+        await p.subscribe("foo")
+        yield p
+        await p.aclose()
+
+    async def test_close_while_reading(self, p):
+        conn = p.connection
+
+        async def read_response(**_):
+            await p.aclose()
+            raise ConnectionError("closed while reading")
+
+        with mock.patch.object(conn, "read_response", side_effect=read_response) as m:
+            with mock.patch.object(conn, "disconnect", wraps=conn.disconnect) as disc:
+                with pytest.raises(ConnectionError, match="closed while reading"):
+                    await p.parse_response()
+        assert m.call_count == 1
+        # only by aclose(), it may already have another user after that
+        disc.assert_called_once()
+        assert not conn.is_connected
+
+    async def test_close_while_waiting_to_retry(self, p):
+        conn = p.connection
+        read_response = conn.read_response
+        errors = [ConnectionError("connection lost")]
+
+        async def fail_once(*args, **kwargs):
+            if errors:
+                raise errors.pop()
+            return await read_response(*args, **kwargs)
+
+        async def close(_):
+            await p.aclose()
+
+        with mock.patch.object(conn, "read_response", side_effect=fail_once):
+            with mock.patch("valkey.asyncio.retry.sleep", side_effect=close) as sleep:
+                with pytest.raises(ConnectionError, match="PubSub was closed"):
+                    await p.parse_response()
+        sleep.assert_called_once()
+        assert not conn.is_connected
+
+    async def test_close_while_disconnecting_to_retry(self, p):
+        conn = p.connection
+        disconnect = conn.disconnect
+
+        async def close_too():
+            await disconnect()
+            conn.disconnect = disconnect
+            await p.aclose()
+
+        conn.disconnect = close_too
+        error = ConnectionError("connection lost")
+        with mock.patch.object(conn, "read_response", side_effect=error):
+            with mock.patch.object(conn, "connect") as connect:
+                with pytest.raises(ConnectionError, match="connection lost"):
+                    await p.parse_response()
+        connect.assert_not_called()
+
+    async def test_close_during_health_check(self, p):
+        conn = p.connection
+        with mock.patch.object(p, "check_health", side_effect=p.aclose):
+            with pytest.raises(ConnectionError, match="PubSub was closed"):
+                await p.parse_response()
+        assert not conn.is_connected
+
+    async def test_reconnect_during_close(self, p):
+        conn = p.connection
+        disconnect = conn.disconnect
+
+        async def reconnect():
+            # another task connects and runs the callback that resubscribes
+            assert p.connection is None
+            await p.on_connect(conn)
+            await disconnect()
+
+        with mock.patch.object(conn, "disconnect", side_effect=reconnect):
+            await p.aclose()
+        assert p.connection is None
+        assert not p.subscribed
+
+    async def test_close_again_after_cancel(self, p):
+        conn = p.connection
+        in_use = p.connection_pool._in_use_connections
+        with mock.patch.object(conn, "disconnect", side_effect=asyncio.CancelledError):
+            with pytest.raises(asyncio.CancelledError):
+                await p.aclose()
+        # still subscribed, so it must not be in the pool yet
+        assert conn in in_use
+        await p.aclose()
+        assert conn not in in_use
+        assert not conn.is_connected
 
 
 @pytest.mark.onlynoncluster

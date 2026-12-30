@@ -11,7 +11,9 @@ import pytest
 
 import valkey
 from tests.standalone import worker_name
+from valkey.backoff import ConstantBackoff
 from valkey.exceptions import ConnectionError
+from valkey.retry import Retry
 from valkey.utils import LIBVALKEY_AVAILABLE
 
 from .conftest import _get_client, is_resp2_connection, skip_if_server_version_lt
@@ -993,6 +995,101 @@ class TestPubSubDeadlock:
             p = r.pubsub()
             p.subscribe("my-channel-1", "my-channel-2")
             pool.reset()
+
+
+@pytest.mark.onlynoncluster
+class TestPubSubCloseWhileListening:
+    """
+    The connection is back in the pool after close(), so a thread that is still
+    listening must not use it again, even if it is allowed to retry.
+    """
+
+    @pytest.fixture()
+    def p(self, request):
+        with _get_client(
+            valkey.Valkey,
+            request,
+            retry=Retry(ConstantBackoff(0.01), 3),
+            retry_on_error=[ConnectionError],
+        ) as r:
+            p = r.pubsub()
+            p.subscribe("foo")
+            yield p
+
+    def test_close_while_reading(self, p):
+        conn = p.connection
+
+        def read_response(**_):
+            p.close()
+            raise ConnectionError("closed while reading")
+
+        with patch.object(conn, "read_response", side_effect=read_response) as m:
+            with patch.object(conn, "disconnect", wraps=conn.disconnect) as disconnect:
+                with pytest.raises(ConnectionError, match="closed while reading"):
+                    p.parse_response()
+        assert m.call_count == 1
+        # only by close(), it may already have another user after that
+        disconnect.assert_called_once()
+        assert conn._sock is None
+
+    def test_close_while_waiting_to_retry(self, p):
+        conn = p.connection
+        read_response = conn.read_response
+        errors = [ConnectionError("connection lost")]
+
+        def fail_once(*args, **kwargs):
+            if errors:
+                raise errors.pop()
+            return read_response(*args, **kwargs)
+
+        with patch.object(conn, "read_response", side_effect=fail_once):
+            with patch("valkey.retry.sleep", side_effect=lambda _: p.close()) as sleep:
+                with pytest.raises(ConnectionError, match="PubSub was closed"):
+                    p.parse_response()
+        sleep.assert_called_once()
+        assert conn._sock is None
+
+    def test_close_while_disconnecting_to_retry(self, p):
+        conn = p.connection
+        disconnect = conn.disconnect
+
+        def close_too():
+            disconnect()
+            conn.disconnect = disconnect
+            p.close()
+
+        conn.disconnect = close_too
+        error = ConnectionError("connection lost")
+        with patch.object(conn, "read_response", side_effect=error):
+            with patch.object(conn, "connect") as connect:
+                with pytest.raises(ConnectionError, match="connection lost"):
+                    p.parse_response(block=False)
+        connect.assert_not_called()
+
+    def test_reconnect_during_close(self, p):
+        conn = p.connection
+
+        def disconnect():
+            # another thread connects and runs the callback that resubscribes
+            assert p.connection is None
+            p.on_connect(conn)
+
+        with patch.object(conn, "disconnect", side_effect=disconnect):
+            p.close()
+        assert p.connection is None
+        assert not p.subscribed
+
+    def test_close_again_after_interrupt(self, p):
+        conn = p.connection
+        in_use = p.connection_pool._in_use_connections
+        with patch.object(conn, "disconnect", side_effect=KeyboardInterrupt):
+            with pytest.raises(KeyboardInterrupt):
+                p.close()
+        # still subscribed, so it must not be in the pool yet
+        assert conn in in_use
+        p.close()
+        assert conn not in in_use
+        assert conn._sock is None
 
 
 @pytest.mark.timeout(5, method="thread")

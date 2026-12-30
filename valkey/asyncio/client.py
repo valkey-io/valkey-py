@@ -863,15 +863,23 @@ class PubSub:
         if not hasattr(self, "connection"):
             return
         async with self._lock:
-            if self.connection:
-                await self.connection.disconnect()
-                self.connection.deregister_connect_callback(self.on_connect)
-                await self.connection_pool.release(self.connection)
+            # Another task may still be listening. Forget the subscriptions and the
+            # connection first, so that it does not connect and subscribe again.
+            conn = self.connection
+            try:
                 self.connection = None
-            self.channels = {}
-            self.pending_unsubscribe_channels = set()
-            self.patterns = {}
-            self.pending_unsubscribe_patterns = set()
+                self.channels = {}
+                self.pending_unsubscribe_channels = set()
+                self.patterns = {}
+                self.pending_unsubscribe_patterns = set()
+                if conn:
+                    await conn.disconnect()
+                    conn.deregister_connect_callback(self.on_connect)
+                    await self.connection_pool.release(conn)
+            except BaseException:
+                # e.g. cancelled: let the next aclose() finish
+                self.connection = conn
+                raise
 
     @deprecated_function(version="5.0.1", reason="Use aclose() instead", name="close")
     async def close(self) -> None:
@@ -941,9 +949,13 @@ class PubSub:
         of the specified error types. Otherwise, try to
         reconnect
         """
+        if self.connection is not conn:
+            # released by aclose() in another task
+            raise error
         await conn.disconnect()
         if (
-            conn.retry_on_error is None
+            self.connection is not conn
+            or conn.retry_on_error is None
             or isinstance(error, tuple(conn.retry_on_error)) is False
         ):
             raise error
@@ -957,8 +969,15 @@ class PubSub:
         called by the # connection to resubscribe us to any channels and
         patterns we were previously listening to
         """
+
+        async def execute():
+            # aclose() can release the connection while we wait to retry
+            if self.connection is not conn:
+                raise ConnectionError("PubSub was closed")
+            return await command(*args, **kwargs)
+
         return await conn.retry.call_with_retry(
-            lambda: command(*args, **kwargs),
+            execute,
             lambda error: self._disconnect_raise_connect(conn, error),
         )
 
@@ -973,7 +992,7 @@ class PubSub:
 
         await self.check_health()
 
-        if not conn.is_connected:
+        if self.connection is conn and not conn.is_connected:
             await conn.connect()
 
         read_timeout = None if block else timeout
