@@ -1,9 +1,12 @@
 import time
+from unittest import mock
 
 import pytest
 import pytest_asyncio
 
 from valkey._cache import EvictionPolicy, _LocalCache
+from valkey.asyncio.connection import AbstractConnection
+from valkey.exceptions import ConnectionError
 from valkey.utils import LIBVALKEY_AVAILABLE
 
 # Tracking invalidations (including FLUSHDB notifications) are not database-local.
@@ -302,6 +305,19 @@ class TestLocalCache:
         assert await r.mget("a{a}", "b{a}") == ["1", "1"]
         assert await r.get("c") == "1"
 
+    @pytest.mark.parametrize("r", [{"cache": _LocalCache()}], indirect=True)
+    @pytest.mark.onlynoncluster
+    async def test_connection_released_when_lookup_fails(self, r):
+        r, _ = r
+        # a single connection client always keeps its connection
+        in_use = set(r.connection_pool._in_use_connections)
+        with mock.patch.object(
+            AbstractConnection, "_get_from_local_cache", side_effect=ConnectionError
+        ):
+            with pytest.raises(ConnectionError):
+                await r.get("foo")
+        assert r.connection_pool._in_use_connections == in_use
+
 
 @pytest.mark.skipif(LIBVALKEY_AVAILABLE, reason="PythonParser only")
 @pytest.mark.onlycluster
@@ -377,6 +393,17 @@ class TestClusterLocalCache:
         await r.set("foo", "bar")
         await r.get_node_from_key("foo").disconnect()
         assert await r.get("foo") == b"bar"
+
+    @pytest.mark.parametrize("r", [{"cache": _LocalCache()}], indirect=True)
+    @pytest.mark.parametrize("method", ["_get_from_local_cache", "send_packed_command"])
+    async def test_connection_released_when_command_fails(self, r, method):
+        r, _ = r
+        node = r.get_node_from_key("foo")
+        await node.execute_command("PING")
+        with mock.patch.object(AbstractConnection, method, side_effect=ConnectionError):
+            with pytest.raises(ConnectionError):
+                await node.execute_command("GET", "foo")
+        assert len(node._free) == len(node._connections)
 
 
 @pytest.mark.skipif(LIBVALKEY_AVAILABLE, reason="PythonParser only")

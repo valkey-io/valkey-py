@@ -15,6 +15,8 @@ import valkey
 from tests.conftest import _get_client
 from valkey import ValkeyError
 from valkey._cache import AbstractCache, EvictionPolicy, _LocalCache
+from valkey.connection import AbstractConnection
+from valkey.exceptions import ConnectionError
 from valkey.typing import KeyT, ResponseT
 from valkey.utils import LIBVALKEY_AVAILABLE
 
@@ -541,6 +543,17 @@ class TestLocalCache:
         assert cache.get(("GET", "foo")) is None
         # get key from valkey
         assert r.get("foo") == b"barbar"
+
+    @pytest.mark.parametrize("r", [{"cache": _LocalCache()}], indirect=True)
+    @pytest.mark.onlynoncluster
+    def test_connection_released_when_lookup_fails(self, r):
+        r, _ = r
+        with mock.patch.object(
+            AbstractConnection, "_get_from_local_cache", side_effect=ConnectionError
+        ):
+            with pytest.raises(ConnectionError):
+                r.get("foo")
+        assert not r.connection_pool._in_use_connections
 
     @pytest.mark.parametrize("r", [{"cache": _LocalCache()}], indirect=True)
     def test_get_from_cache_invalidate_via_get(self, r, r2):

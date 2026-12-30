@@ -644,8 +644,8 @@ class Valkey(
         keys = options.pop("keys", None)  # keys are used only for client side caching
         pool = self.connection_pool
         conn = self.connection or await pool.get_connection(command_name, **options)
-        response_from_cache = await conn._get_from_local_cache(args)
         try:
+            response_from_cache = await conn._get_from_local_cache(args)
             if response_from_cache is not None:
                 return response_from_cache
             else:

@@ -581,8 +581,8 @@ class Valkey(ValkeyModuleCommands, CoreCommands, SentinelCommands):
         keys = options.pop("keys", None)
         pool = self.connection_pool
         conn = self.connection or pool.get_connection(command_name, **options)
-        response_from_cache = conn._get_from_local_cache(args)
         try:
+            response_from_cache = conn._get_from_local_cache(args)
             if response_from_cache is not None:
                 return response_from_cache
             else:
