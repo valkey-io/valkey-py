@@ -343,9 +343,11 @@ class AbstractConnection:
                     if inspect.iscoroutinefunction(self.valkey_connect_func)
                     else self.valkey_connect_func(self)
                 )
-        except ValkeyError:
-            # clean up after any error in on_connect
-            await self.disconnect()
+        except BaseException:
+            # Clean up after any error in on_connect. It can come from user code,
+            # for example a credential provider. Without this the next command
+            # would use the connection as it is, maybe not authenticated.
+            await self.disconnect(nowait=True)
             raise
 
         # run any user callbacks. right now the only internal callback
@@ -977,7 +979,12 @@ class UnixDomainSocketConnection(AbstractConnection):
             reader, writer = await asyncio.open_unix_connection(path=self.path)
         self._reader = reader
         self._writer = writer
-        await self.on_connect()
+        try:
+            await self.on_connect()
+        except BaseException:
+            # see connect()
+            await self.disconnect(nowait=True)
+            raise
 
     def _host_error(self) -> str:
         return self.path

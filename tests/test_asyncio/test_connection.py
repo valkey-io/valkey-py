@@ -544,6 +544,29 @@ async def test_network_connection_failure():
     )
 
 
+@pytest.mark.parametrize("error", [RuntimeError, asyncio.CancelledError])
+@pytest.mark.parametrize(
+    "connection_class, open_connection",
+    [
+        (Connection, "open_connection"),
+        (UnixDomainSocketConnection, "open_unix_connection"),
+    ],
+)
+async def test_disconnected_after_on_connect_error(
+    connection_class, open_connection, error
+):
+    conn = connection_class()
+    writer = mock.Mock()
+    with patch.object(
+        asyncio, open_connection, return_value=(asyncio.StreamReader(), writer)
+    ):
+        with patch.object(conn, "on_connect", side_effect=error):
+            with pytest.raises((error, ConnectionError)):
+                await conn.connect()
+    assert not conn.is_connected
+    writer.close.assert_called_once()
+
+
 async def test_unix_socket_connection_failure():
     with pytest.raises(ConnectionError) as e:
         valkey = Valkey(unix_socket_path="unix:///tmp/a.sock")

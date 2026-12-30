@@ -342,8 +342,10 @@ class AbstractConnection:
             else:
                 # Use the passed function valkey_connect_func
                 self.valkey_connect_func(self)
-        except ValkeyError:
-            # clean up after any error in on_connect
+        except BaseException:
+            # Clean up after any error in on_connect. It can come from user code,
+            # for example a credential provider. Without this the next command
+            # would use the connection as it is, maybe not authenticated.
             self.disconnect()
             raise
 
