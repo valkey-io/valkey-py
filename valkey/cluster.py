@@ -649,7 +649,7 @@ class ValkeyCluster(AbstractValkeyCluster, ValkeyClusterCommands):
         self.close()
 
     def __del__(self):
-        self.close()
+        self._close(from_finalizer=True)
 
     def disconnect_connection_pools(self):
         for node in self.get_nodes():
@@ -1218,13 +1218,29 @@ class ValkeyCluster(AbstractValkeyCluster, ValkeyClusterCommands):
         raise ClusterError("TTL exhausted.")
 
     def close(self):
+        self._close(from_finalizer=False)
+
+    def _close(self, *, from_finalizer: bool = False):
         try:
-            with self._lock:
-                if self.nodes_manager:
-                    self.nodes_manager.close()
+            lock = self._lock
+            nodes_manager = self.nodes_manager
         except AttributeError:
-            # ValkeyCluster's __init__ can fail before nodes_manager is set
-            pass
+            # ValkeyCluster's __init__ can fail before _lock or nodes_manager is set
+            return
+
+        if from_finalizer:
+            if not lock.acquire(blocking=False):
+                return
+            try:
+                if nodes_manager:
+                    nodes_manager._close(from_finalizer=True)
+            finally:
+                lock.release()
+            return
+
+        with lock:
+            if nodes_manager:
+                nodes_manager.close()
 
     def _process_result(self, command, res, **kwargs):
         """
@@ -1294,7 +1310,10 @@ class ClusterNode:
 
     def __del__(self):
         if self.valkey_connection is not None:
-            self.valkey_connection.close()
+            if hasattr(self.valkey_connection, "_close"):
+                self.valkey_connection._close(from_finalizer=True)
+            else:
+                self.valkey_connection.close()
 
     def flush_cache(self):
         if self.valkey_connection is not None:
@@ -1655,10 +1674,16 @@ class NodesManager:
         self._moved_exception = None
 
     def close(self):
+        self._close(from_finalizer=False)
+
+    def _close(self, *, from_finalizer: bool = False):
         self.default_node = None
         for node in list(self.nodes_cache.values()):
             if node.valkey_connection:
-                node.valkey_connection.close()
+                if from_finalizer and hasattr(node.valkey_connection, "_close"):
+                    node.valkey_connection._close(from_finalizer=True)
+                else:
+                    node.valkey_connection.close()
 
     def reset(self):
         try:
