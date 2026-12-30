@@ -371,6 +371,13 @@ class TestClusterLocalCache:
         )  # keys not provided, not cached
         assert cache.get(("GET", "b")) is None
 
+    @pytest.mark.parametrize("r", [{"cache": _LocalCache()}], indirect=True)
+    async def test_get_when_not_connected(self, r):
+        r, _ = r
+        await r.set("foo", "bar")
+        await r.get_node_from_key("foo").disconnect()
+        assert await r.get("foo") == b"bar"
+
 
 @pytest.mark.skipif(LIBVALKEY_AVAILABLE, reason="PythonParser only")
 @pytest.mark.onlynoncluster

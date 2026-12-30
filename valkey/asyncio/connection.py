@@ -746,6 +746,9 @@ class AbstractConnection:
             or command[0] not in self.cache_allow_list
         ):
             return None
+        if not self.is_connected:
+            # the connection may only be opened when the command is sent
+            return None
         while not self._socket_is_empty():
             await self.read_response(push_request=True)
         return self.client_cache.get(command)
