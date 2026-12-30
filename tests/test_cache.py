@@ -1,7 +1,12 @@
+import os
+import random
 import select
+import sys
+import threading
 import time
 from collections import defaultdict
 from typing import List, Sequence, Union
+from unittest import mock
 
 import cachetools
 import pytest
@@ -37,6 +42,137 @@ def r(request):
 @pytest.fixture()
 def local_cache():
     return _LocalCache()
+
+
+@pytest.mark.onlynoncluster
+class TestLocalCacheThreadSafety:
+    """No async counterpart: an async client uses its cache from a single thread."""
+
+    def test_concurrent_access(self):
+        cache = _LocalCache(max_size=10)
+        errors = []
+        stop = time.monotonic() + 1
+
+        def worker():
+            try:
+                while time.monotonic() < stop:
+                    key = str(random.randrange(20))
+                    command = ("GET", key)
+                    if cache.get(command) is None:
+                        cache.set(command, b"value", [key])
+                    if random.random() < 0.1:
+                        cache.invalidate_key(key)
+                        cache.delete_command(command)
+            except Exception as e:
+                errors.append(e)
+
+        switch_interval = sys.getswitchinterval()
+        sys.setswitchinterval(1e-6)
+        try:
+            threads = [threading.Thread(target=worker) for _ in range(8)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+        finally:
+            sys.setswitchinterval(switch_interval)
+
+        assert errors == []
+        assert len(cache.cache) <= 10
+
+    @pytest.mark.skipif(not hasattr(os, "fork"), reason="needs fork()")
+    @pytest.mark.filterwarnings("ignore:.*fork.*:DeprecationWarning")
+    @pytest.mark.parametrize("forks", [1, 2])
+    def test_fork_while_lock_is_held(self, forks):
+        cache = _LocalCache()
+        cache.set(("GET", "foo"), b"bar", ["foo"])
+        locked, done = threading.Event(), threading.Event()
+
+        def hold_lock():
+            with cache._lock:
+                locked.set()
+                done.wait()
+
+        def use_cache():
+            # the entries of the parent must be gone, and the lock usable
+            if cache.get(("GET", "foo")) is None:
+                cache.set(("GET", "foo"), b"baz", ["foo"])
+                if cache.get(("GET", "foo")) == b"baz":
+                    os._exit(0)
+
+        def child(forks):
+            try:
+                if forks > 1 and (pid := os.fork()):
+                    os._exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))
+                # in a thread, so that the child can't hang
+                thread = threading.Thread(target=use_cache, daemon=True)
+                thread.start()
+                thread.join(timeout=5)
+            finally:
+                os._exit(1)
+
+        holder = threading.Thread(target=hold_lock)
+        holder.start()
+        locked.wait()
+        try:
+            pid = os.fork()
+            if pid == 0:
+                child(forks)
+            assert os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) == 0
+        finally:
+            done.set()
+            holder.join()
+        # the parent keeps its entries
+        assert cache.get(("GET", "foo")) == b"bar"
+
+    def test_flush_while_lock_is_held(self):
+        cache = _LocalCache()
+        cache.set(("GET", "foo"), b"bar", ["foo"])
+        with cache._lock:
+            # must not wait for the lock
+            thread = threading.Thread(target=cache.flush, daemon=True)
+            thread.start()
+            thread.join(timeout=5)
+            assert not thread.is_alive()
+        assert cache.get(("GET", "foo")) is None
+        cache.set(("GET", "foo"), b"baz", ["foo"])
+        assert cache.get(("GET", "foo")) == b"baz"
+
+    @pytest.mark.parametrize(
+        "method, args",
+        [
+            ("disconnect", ()),
+            ("flush_cache", ()),
+            ("delete_command_from_cache", (("GET", "foo"),)),
+            ("invalidate_key_from_cache", ("foo",)),
+        ],
+    )
+    def test_no_deadlock_with_pool(self, method, args):
+        # Garbage collection can release a connection to the pool, for example in
+        # PubSub.__del__, while the thread holds the cache lock.
+        cache = _LocalCache()
+        pool = valkey.ConnectionPool(protocol=3, client_cache=cache)
+        connection, other = pool.make_connection(), pool.make_connection()
+        # disconnect() does nothing without a socket
+        connection._sock, other._sock = mock.Mock(), mock.Mock()
+        pool._in_use_connections.update([connection, other])
+        released = threading.Event()
+
+        def release():
+            pool.release(connection)
+            released.set()
+
+        with cache._lock:
+            caller = threading.Thread(
+                target=getattr(pool, method), args=args, daemon=True
+            )
+            caller.start()
+            # let it get as far as it can without the cache lock
+            caller.join(timeout=0.2)
+            threading.Thread(target=release, daemon=True).start()
+            assert released.wait(timeout=5)
+        caller.join(timeout=5)
+        assert not caller.is_alive()
 
 
 @pytest.mark.skipif(LIBVALKEY_AVAILABLE, reason="PythonParser only")

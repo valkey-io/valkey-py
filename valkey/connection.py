@@ -1265,15 +1265,18 @@ class ConnectionPool:
         self._checkpid()
         with self._lock:
             connections = [*self._available_connections, *self._in_use_connections]
-            for connection in connections:
-                connection.delete_command_from_cache(command)
+        # This waits for the cache lock, so it must not hold the pool lock. See
+        # _LocalCache.flush().
+        for connection in connections:
+            connection.delete_command_from_cache(command)
 
     def invalidate_key_from_cache(self, key: str):
         self._checkpid()
         with self._lock:
             connections = [*self._available_connections, *self._in_use_connections]
-            for connection in connections:
-                connection.invalidate_key_from_cache(key)
+        # see delete_command_from_cache()
+        for connection in connections:
+            connection.invalidate_key_from_cache(key)
 
 
 class BlockingConnectionPool(ConnectionPool):
