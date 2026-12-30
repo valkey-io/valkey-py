@@ -537,9 +537,12 @@ class Valkey(ValkeyModuleCommands, CoreCommands, SentinelCommands):
         self.close()
 
     def __del__(self):
-        self.close()
+        self._close(from_finalizer=True)
 
     def close(self):
+        self._close(from_finalizer=False)
+
+    def _close(self, *, from_finalizer: bool = False):
         # In case a connection property does not yet exist
         # (due to a crash earlier in the Valkey() constructor), return
         # immediately as there is nothing to clean-up.
@@ -549,10 +552,20 @@ class Valkey(ValkeyModuleCommands, CoreCommands, SentinelCommands):
         conn = self.connection
         if conn:
             self.connection = None
-            self.connection_pool.release(conn)
+            if from_finalizer and hasattr(
+                self.connection_pool, "_release_from_finalizer"
+            ):
+                self.connection_pool._release_from_finalizer(conn)
+            else:
+                self.connection_pool.release(conn)
 
         if self.auto_close_connection_pool:
-            self.connection_pool.disconnect()
+            if from_finalizer and hasattr(
+                self.connection_pool, "_disconnect_from_finalizer"
+            ):
+                self.connection_pool._disconnect_from_finalizer()
+            else:
+                self.connection_pool.disconnect()
 
     def _send_command_parse_response(self, conn, command_name, *args, **options):
         """
@@ -760,15 +773,23 @@ class PubSub:
             # if this object went out of scope prior to shutting down
             # subscriptions, close the connection manually before
             # returning it to the connection pool
-            self.reset()
+            self._reset(from_finalizer=True)
         except Exception:
             pass
 
     def reset(self) -> None:
+        self._reset(from_finalizer=False)
+
+    def _reset(self, *, from_finalizer: bool = False) -> None:
         if self.connection:
             self.connection.disconnect()
             self.connection.deregister_connect_callback(self.on_connect)
-            self.connection_pool.release(self.connection)
+            if from_finalizer and hasattr(
+                self.connection_pool, "_release_from_finalizer"
+            ):
+                self.connection_pool._release_from_finalizer(self.connection)
+            else:
+                self.connection_pool.release(self.connection)
             self.connection = None
         self.health_check_response_counter = 0
         self.channels = {}
@@ -1279,7 +1300,7 @@ class Pipeline(Valkey):
 
     def __del__(self):
         try:
-            self.reset()
+            self._reset(from_finalizer=True)
         except Exception:
             pass
 
@@ -1291,6 +1312,9 @@ class Pipeline(Valkey):
         return True
 
     def reset(self) -> None:
+        self._reset(from_finalizer=False)
+
+    def _reset(self, *, from_finalizer: bool = False) -> None:
         self.command_stack = []
         self.scripts = set()
         # make sure to reset the connection state in the event that we were
@@ -1310,7 +1334,12 @@ class Pipeline(Valkey):
         # we can safely return the connection to the pool here since we're
         # sure we're no longer WATCHing anything
         if self.connection:
-            self.connection_pool.release(self.connection)
+            if from_finalizer and hasattr(
+                self.connection_pool, "_release_from_finalizer"
+            ):
+                self.connection_pool._release_from_finalizer(self.connection)
+            else:
+                self.connection_pool.release(self.connection)
             self.connection = None
 
     def close(self) -> None:

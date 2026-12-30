@@ -1,7 +1,9 @@
 import os
 import re
+import threading
 import time
 from contextlib import closing
+from queue import Empty, Full, LifoQueue
 from threading import Thread
 from unittest import mock
 
@@ -137,6 +139,116 @@ class TestConnectionPool:
         assert pool._available_connections == [connection]
         assert connection not in pool._in_use_connections
 
+    @pytest.mark.timeout(5)
+    @pytest.mark.parametrize("holder_kind", ["pubsub", "pipeline", "client"])
+    def test_two_pools_cross_finalizer_no_deadlock(self, holder_kind):
+        """
+        Thread 1 holding pool A's lock while finalizing an object tied to
+        pool B, and thread 2 doing the reverse, must not AB-BA deadlock.
+        """
+        barrier = threading.Barrier(2)
+        pending: dict[str, list] = {"a": [], "b": []}
+
+        class CrossFinalizingConnection(DummyConnection):
+            def __init__(self, target_key=None, **kwargs):
+                super().__init__(**kwargs)
+                if target_key is not None and pending[target_key]:
+                    barrier.wait(timeout=2)
+                    while pending[target_key]:
+                        pending[target_key].pop().__del__()
+
+            def disconnect(self, *args):
+                pass
+
+            def deregister_connect_callback(self, callback):
+                pass
+
+        pool_a = self.get_pool(
+            connection_class=CrossFinalizingConnection,
+            connection_kwargs={"target_key": "b"},
+        )
+        pool_b = self.get_pool(
+            connection_class=CrossFinalizingConnection,
+            connection_kwargs={"target_key": "a"},
+        )
+        conn_a = pool_a.get_connection("_")
+        conn_b = pool_b.get_connection("_")
+
+        def make_holder(pool, conn):
+            if holder_kind == "pubsub":
+                obj = valkey.client.PubSub(pool)
+                obj.connection = conn
+                return obj
+            if holder_kind == "pipeline":
+                obj = valkey.client.Pipeline(pool, {}, True, None)
+                obj.connection = conn
+                return obj
+            obj = valkey.Valkey(connection_pool=pool, single_connection_client=False)
+            obj.connection = conn
+            return obj
+
+        pending["a"].append(make_holder(pool_a, conn_a))
+        pending["b"].append(make_holder(pool_b, conn_b))
+
+        errors: list[BaseException] = []
+
+        def run(pool):
+            try:
+                pool.get_connection("_")
+            except BaseException as exc:
+                errors.append(exc)
+
+        t1 = Thread(target=run, args=(pool_a,), daemon=True)
+        t2 = Thread(target=run, args=(pool_b,), daemon=True)
+        t1.start()
+        t2.start()
+        t1.join(timeout=1.5)
+        t2.join(timeout=1.5)
+
+        assert not t1.is_alive() and not t2.is_alive(), "AB-BA deadlock across pools"
+        assert not errors
+        assert conn_a in pool_a._available_connections
+        assert conn_b in pool_b._available_connections
+
+    @pytest.mark.timeout(10)
+    def test_fork_reset_finalizer_does_not_stall(self):
+        """
+        Finalizing a PubSub during post-fork _checkpid()/reset() must not
+        re-enter _checkpid() and stall for 5 seconds on _fork_lock.
+        """
+        pubsubs = []
+
+        class ParentConnection(DummyConnection):
+            def disconnect(self, *args):
+                pass
+
+            def deregister_connect_callback(self, callback):
+                pass
+
+        pool = self.get_pool(connection_class=ParentConnection)
+        conn = pool.get_connection("_")
+        conn.pid = -1
+        pubsub = valkey.client.PubSub(pool)
+        pubsub.connection = conn
+        pubsubs.append(pubsub)
+
+        orig_reset = pool.reset
+
+        def reset_with_gc():
+            while pubsubs:
+                pubsubs.pop().__del__()
+            orig_reset()
+
+        pool.reset = reset_with_gc
+        pool.pid = -1  # simulate forked child
+
+        start = time.monotonic()
+        pool.get_connection("_")
+        elapsed = time.monotonic() - start
+
+        assert elapsed < 1.0, f"fork reset stalled for {elapsed:.2f}s"
+        assert not pubsubs
+
     def test_repr_contains_db_info_tcp(self):
         connection_kwargs = {
             "host": "localhost",
@@ -231,6 +343,198 @@ class TestBlockingConnectionPool:
         pool.release(c1)
         c2 = pool.get_connection("_")
         assert c1 == c2
+
+    @pytest.mark.timeout(5)
+    @pytest.mark.parametrize("holder_kind", ["pubsub", "pipeline", "client"])
+    def test_finalized_while_queue_locked(self, holder_kind):
+        """
+        BlockingConnectionPool must not deadlock on LifoQueue's non-reentrant
+        mutex when garbage collection finalizes a holder inside Queue._get().
+        """
+        garbage = []
+
+        class SafeConnection(DummyConnection):
+            def disconnect(self, *args):
+                pass
+
+            def deregister_connect_callback(self, callback):
+                pass
+
+        class FinalizingQueue(LifoQueue):
+            def _get(self):
+                while garbage:
+                    garbage.pop().__del__()
+                return super()._get()
+
+        pool = valkey.BlockingConnectionPool(
+            max_connections=2,
+            timeout=2,
+            connection_class=SafeConnection,
+            queue_class=FinalizingQueue,
+        )
+        conn = pool.get_connection("_")
+
+        if holder_kind == "pubsub":
+            holder = valkey.client.PubSub(pool)
+            holder.connection = conn
+        elif holder_kind == "pipeline":
+            holder = valkey.client.Pipeline(pool, {}, True, None)
+            holder.connection = conn
+        else:
+            holder = valkey.Valkey(connection_pool=pool, single_connection_client=False)
+            holder.connection = conn
+        garbage.append(holder)
+
+        result: list = []
+        errors: list[BaseException] = []
+
+        def worker():
+            try:
+                result.append(pool.get_connection("_"))
+            except BaseException as exc:
+                errors.append(exc)
+
+        t = Thread(target=worker, daemon=True)
+        t.start()
+        t.join(timeout=1.5)
+
+        assert not t.is_alive(), "BlockingConnectionPool deadlocked on queue lock"
+        assert not errors
+        assert len(result) == 1
+        assert not garbage
+        # The finalized connection must be returned and reusable without leaking a slot.
+        reused = pool.get_connection("_")
+        assert reused is conn
+
+    @pytest.mark.timeout(5)
+    @pytest.mark.parametrize("use_custom_queue", [False, True])
+    def test_finalizer_wakes_blocked_waiter(self, use_custom_queue):
+        """
+        A thread blocked in BlockingConnectionPool.get_connection() must wake
+        promptly when another thread releases the sole connection via __del__.
+        """
+
+        class SafeConnection(DummyConnection):
+            def disconnect(self, *args):
+                pass
+
+            def deregister_connect_callback(self, callback):
+                pass
+
+        class CustomDuckQueue:
+            """Minimal non-queue.Queue implementation supporting get/put_nowait."""
+
+            def __init__(self, maxsize=0):
+                self._maxsize = maxsize
+                self._items = []
+                self._cond = threading.Condition(threading.Lock())
+
+            def put_nowait(self, item):
+                with self._cond:
+                    if self._maxsize > 0 and len(self._items) >= self._maxsize:
+                        raise Full
+                    self._items.append(item)
+                    self._cond.notify()
+
+            def get(self, block=True, timeout=None):
+                with self._cond:
+                    if not self._items:
+                        if not block:
+                            raise Empty
+                        self._cond.wait(timeout=timeout)
+                        if not self._items:
+                            raise Empty
+                    return self._items.pop()
+
+        queue_cls = CustomDuckQueue if use_custom_queue else LifoQueue
+        pool = valkey.BlockingConnectionPool(
+            max_connections=1,
+            timeout=3,
+            connection_class=SafeConnection,
+            queue_class=queue_cls,
+        )
+        conn = pool.get_connection("_")
+        pubsub = valkey.client.PubSub(pool)
+        pubsub.connection = conn
+
+        entered = threading.Event()
+        acquired: list = []
+        errors: list[BaseException] = []
+
+        def waiter():
+            entered.set()
+            try:
+                acquired.append(pool.get_connection("_"))
+            except BaseException as exc:
+                errors.append(exc)
+
+        t = Thread(target=waiter, daemon=True)
+        t.start()
+        entered.wait(timeout=1)
+        time.sleep(0.05)
+
+        start = time.monotonic()
+        pubsub.__del__()
+        t.join(timeout=1.5)
+        elapsed = time.monotonic() - start
+
+        assert not t.is_alive(), "Waiter remained blocked after finalizer release"
+        assert not errors
+        assert acquired == [conn]
+        assert elapsed < 1.0
+
+    @pytest.mark.timeout(10)
+    def test_fork_reset_finalizer_does_not_stall_and_handles_foreign_pid(self):
+        """
+        Finalizing a parent-PID connection during or after post-fork reset on
+        BlockingConnectionPool must neither stall 5s on _fork_lock nor raise Full.
+        """
+        disconnected = []
+
+        class ParentConnection(DummyConnection):
+            def disconnect(self, *args):
+                disconnected.append(self)
+
+            def deregister_connect_callback(self, callback):
+                pass
+
+        pool = valkey.BlockingConnectionPool(
+            max_connections=1,
+            timeout=2,
+            connection_class=ParentConnection,
+        )
+        conn = pool.get_connection("_")
+        conn.pid = -1
+        pubsub = valkey.client.PubSub(pool)
+        pubsub.connection = conn
+
+        orig_reset = pool.reset
+        triggered = []
+
+        def reset_with_gc():
+            if not triggered:
+                triggered.append(True)
+                pubsub.__del__()
+            orig_reset()
+
+        pool.reset = reset_with_gc
+        pool.pid = -1  # simulate forked child
+
+        start = time.monotonic()
+        new_conn = pool.get_connection("_")
+        elapsed = time.monotonic() - start
+
+        assert elapsed < 1.0, f"fork reset stalled for {elapsed:.2f}s"
+        assert new_conn is not conn
+
+        # Also verify a post-reset foreign-PID finalizer does not raise queue.Full.
+        stale = ParentConnection()
+        stale.pid = -1
+        stale_pubsub = valkey.client.PubSub(pool)
+        stale_pubsub.connection = stale
+        stale_pubsub.__del__()
+        pool.release(new_conn)
+        assert stale in disconnected
 
     def test_repr_contains_db_info_tcp(self):
         pool = valkey.ConnectionPool(

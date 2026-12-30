@@ -5,6 +5,7 @@ import sys
 import threading
 import weakref
 from abc import abstractmethod
+from collections import deque
 from collections.abc import Callable, Sequence
 
 # We need to explicitly import `getpid` from `os` instead of importing `os`. The
@@ -21,8 +22,8 @@ from collections.abc import Callable, Sequence
 # to collect all globals at the end of the session, which caused
 # os.getpid to be garbage collected before Valkey.
 from os import getpid
-from queue import Empty, Full, LifoQueue
-from time import time
+from queue import Empty, Full, LifoQueue, Queue
+from time import monotonic, time
 from typing import Any, Optional, Union
 
 from ._cache import (
@@ -987,6 +988,14 @@ class UnixDomainSocketConnection(AbstractConnection):
 FALSE_STRINGS = ("0", "F", "FALSE", "N", "NO")
 
 
+_BLOCKING_POOL_WAKE_POLL_SECS = 0.05
+
+
+def _disconnect_connections(connections: Sequence["Connection"]) -> None:
+    for connection in connections:
+        connection.disconnect()
+
+
 class ConnectionPool:
     """
     Create a connection pool. ``If max_connections`` is set, then this
@@ -1080,13 +1089,17 @@ class ConnectionPool:
         )
 
     def reset(self) -> None:
-        # this lock must be reentrant: garbage collection can run
-        # PubSub.__del__, which calls release(), in a thread that already
-        # holds it.
-        self._lock = threading.RLock()
+        # Non-reentrant lock: finalizers release via _release_from_finalizer(),
+        # which appends to the lock-free _deferred_releases deque and only
+        # performs a non-blocking try-acquire. If this thread (or another)
+        # already holds _lock, the connection stays queued and is drained before
+        # the lock holder exits, preventing both same-thread mid-iteration
+        # mutation and cross-pool AB-BA deadlocks.
+        self._lock = threading.Lock()
         self._created_connections = 0
         self._available_connections: list[Connection] = []
         self._in_use_connections: set[Connection] = set()
+        self._deferred_releases: deque[Connection] = deque()
 
         # this must be the last operation in this method. while reset() is
         # called when holding _fork_lock, other threads in this process
@@ -1098,6 +1111,69 @@ class ConnectionPool:
         # _fork_lock, they will notice that another thread already called
         # reset() and they will immediately release _fork_lock and continue on.
         self.pid = getpid()
+
+    def _release_locked(self, connection: "Connection") -> Optional["Connection"]:
+        try:
+            self._in_use_connections.remove(connection)
+        except KeyError:
+            # Gracefully fail when a connection is returned to this pool
+            # that the pool doesn't actually own
+            pass
+
+        if self.owns_connection(connection):
+            self._available_connections.append(connection)
+            return None
+
+        # pool doesn't own this connection. do not add it back
+        # to the pool and decrement the count so that another
+        # connection can take its place if needed
+        self._created_connections -= 1
+        return connection
+
+    def _drain_deferred_releases_locked(self) -> list["Connection"]:
+        to_disconnect: list[Connection] = []
+        while True:
+            try:
+                connection = self._deferred_releases.popleft()
+            except IndexError:
+                break
+            foreign = self._release_locked(connection)
+            if foreign is not None:
+                to_disconnect.append(foreign)
+        return to_disconnect
+
+    def _release_from_finalizer(self, connection: "Connection") -> None:
+        """Schedule a connection for release without blocking on any lock.
+
+        Safe to call from ``__del__`` finalizers: appends atomically to
+        ``_deferred_releases`` and attempts a non-blocking drain only when the
+        PID matches and ``_lock`` is uncontended.
+        """
+        self._deferred_releases.append(connection)
+        if self.pid != getpid():
+            return
+        if self._lock.acquire(blocking=False):
+            try:
+                to_disconnect = self._drain_deferred_releases_locked()
+            finally:
+                self._lock.release()
+            _disconnect_connections(to_disconnect)
+
+    def _disconnect_from_finalizer(self) -> None:
+        """Disconnect pool connections from ``__del__`` without blocking."""
+        if self.pid != getpid():
+            return
+        if self._lock.acquire(blocking=False):
+            try:
+                to_disconnect = self._drain_deferred_releases_locked()
+                connections = [
+                    *self._available_connections,
+                    *self._in_use_connections,
+                ]
+            finally:
+                self._lock.release()
+            _disconnect_connections(to_disconnect)
+            _disconnect_connections(connections)
 
     def _checkpid(self) -> None:
         # _checkpid() attempts to keep ConnectionPool fork-safe on modern
@@ -1149,12 +1225,18 @@ class ConnectionPool:
     def get_connection(self, command_name: str, *keys, **options) -> "Connection":
         "Get a connection from the pool"
         self._checkpid()
+        to_disconnect: list[Connection] = []
         with self._lock:
             try:
-                connection = self._available_connections.pop()
-            except IndexError:
-                connection = self.make_connection()
-            self._in_use_connections.add(connection)
+                to_disconnect.extend(self._drain_deferred_releases_locked())
+                try:
+                    connection = self._available_connections.pop()
+                except IndexError:
+                    connection = self.make_connection()
+                self._in_use_connections.add(connection)
+            finally:
+                to_disconnect.extend(self._drain_deferred_releases_locked())
+        _disconnect_connections(to_disconnect)
 
         try:
             # ensure this connection is connected to Valkey
@@ -1201,23 +1283,16 @@ class ConnectionPool:
     def release(self, connection: "Connection") -> None:
         "Releases the connection back to the pool"
         self._checkpid()
+        to_disconnect: list[Connection] = []
         with self._lock:
             try:
-                self._in_use_connections.remove(connection)
-            except KeyError:
-                # Gracefully fail when a connection is returned to this pool
-                # that the pool doesn't actually own
-                pass
-
-            if self.owns_connection(connection):
-                self._available_connections.append(connection)
-            else:
-                # pool doesn't own this connection. do not add it back
-                # to the pool and decrement the count so that another
-                # connection can take its place if needed
-                self._created_connections -= 1
-                connection.disconnect()
-                return
+                to_disconnect.extend(self._drain_deferred_releases_locked())
+                foreign = self._release_locked(connection)
+                if foreign is not None:
+                    to_disconnect.append(foreign)
+            finally:
+                to_disconnect.extend(self._drain_deferred_releases_locked())
+        _disconnect_connections(to_disconnect)
 
     def owns_connection(self, connection: "Connection") -> int:
         return connection.pid == self.pid
@@ -1231,15 +1306,19 @@ class ConnectionPool:
         connections that are idle in the pool.
         """
         self._checkpid()
+        to_disconnect: list[Connection] = []
         with self._lock:
-            # iterate over a copy, as release() can be called during the loop
-            # (see reset())
-            connections = [*self._available_connections]
-            if inuse_connections:
-                connections += self._in_use_connections
+            try:
+                to_disconnect.extend(self._drain_deferred_releases_locked())
+                connections = [*self._available_connections]
+                if inuse_connections:
+                    connections += self._in_use_connections
 
-            for connection in connections:
-                connection.disconnect()
+                for connection in connections:
+                    connection.disconnect()
+            finally:
+                to_disconnect.extend(self._drain_deferred_releases_locked())
+        _disconnect_connections(to_disconnect)
 
     def close(self) -> None:
         """Close the pool, disconnecting all connections"""
@@ -1247,31 +1326,56 @@ class ConnectionPool:
 
     def set_retry(self, retry: "Retry") -> None:
         self.connection_kwargs.update({"retry": retry})
-        for conn in self._available_connections:
-            conn.retry = retry
-        for conn in self._in_use_connections:
-            conn.retry = retry
+        to_disconnect: list[Connection] = []
+        with self._lock:
+            try:
+                to_disconnect.extend(self._drain_deferred_releases_locked())
+                for conn in self._available_connections:
+                    conn.retry = retry
+                for conn in self._in_use_connections:
+                    conn.retry = retry
+            finally:
+                to_disconnect.extend(self._drain_deferred_releases_locked())
+        _disconnect_connections(to_disconnect)
 
     def flush_cache(self):
         self._checkpid()
+        to_disconnect: list[Connection] = []
         with self._lock:
-            connections = [*self._available_connections, *self._in_use_connections]
-            for connection in connections:
-                connection.flush_cache()
+            try:
+                to_disconnect.extend(self._drain_deferred_releases_locked())
+                connections = [*self._available_connections, *self._in_use_connections]
+                for connection in connections:
+                    connection.flush_cache()
+            finally:
+                to_disconnect.extend(self._drain_deferred_releases_locked())
+        _disconnect_connections(to_disconnect)
 
     def delete_command_from_cache(self, command: str):
         self._checkpid()
+        to_disconnect: list[Connection] = []
         with self._lock:
-            connections = [*self._available_connections, *self._in_use_connections]
-            for connection in connections:
-                connection.delete_command_from_cache(command)
+            try:
+                to_disconnect.extend(self._drain_deferred_releases_locked())
+                connections = [*self._available_connections, *self._in_use_connections]
+                for connection in connections:
+                    connection.delete_command_from_cache(command)
+            finally:
+                to_disconnect.extend(self._drain_deferred_releases_locked())
+        _disconnect_connections(to_disconnect)
 
     def invalidate_key_from_cache(self, key: str):
         self._checkpid()
+        to_disconnect: list[Connection] = []
         with self._lock:
-            connections = [*self._available_connections, *self._in_use_connections]
-            for connection in connections:
-                connection.invalidate_key_from_cache(key)
+            try:
+                to_disconnect.extend(self._drain_deferred_releases_locked())
+                connections = [*self._available_connections, *self._in_use_connections]
+                for connection in connections:
+                    connection.invalidate_key_from_cache(key)
+            finally:
+                to_disconnect.extend(self._drain_deferred_releases_locked())
+        _disconnect_connections(to_disconnect)
 
 
 class BlockingConnectionPool(ConnectionPool):
@@ -1336,6 +1440,7 @@ class BlockingConnectionPool(ConnectionPool):
         # Keep a list of actual connection instances so that we can
         # disconnect them later.
         self._connections = []
+        self._deferred_releases: deque[Connection] = deque()
 
         # this must be the last operation in this method. while reset() is
         # called when holding _fork_lock, other threads in this process
@@ -1348,11 +1453,115 @@ class BlockingConnectionPool(ConnectionPool):
         # reset() and they will immediately release _fork_lock and continue on.
         self.pid = getpid()
 
+    def _can_use_stdlib_queue_mutex(self) -> bool:
+        return (
+            isinstance(self.pool, Queue)
+            and type(self.pool).put_nowait is Queue.put_nowait
+            and type(self.pool).put is Queue.put
+            and hasattr(self.pool, "mutex")
+            and hasattr(self.pool, "not_empty")
+        )
+
+    def _drain_deferred_into_stdlib_queue_locked(self) -> list["Connection"]:
+        to_disconnect: list[Connection] = []
+        while True:
+            try:
+                connection = self._deferred_releases.popleft()
+            except IndexError:
+                break
+            if self.owns_connection(connection):
+                item: Optional[Connection] = connection
+            else:
+                to_disconnect.append(connection)
+                item = None
+            if self.pool.maxsize <= 0 or self.pool._qsize() < self.pool.maxsize:
+                self.pool._put(item)
+                self.pool.unfinished_tasks += 1
+                self.pool.not_empty.notify()
+        return to_disconnect
+
+    def _release_to_pool(self, connection: "Connection") -> None:
+        if not self.owns_connection(connection):
+            # pool doesn't own this connection. do not add it back
+            # to the pool. instead add a None value which is a placeholder
+            # that will cause the pool to recreate the connection if
+            # its needed.
+            connection.disconnect()
+            try:
+                self.pool.put_nowait(None)
+            except Full:
+                pass
+            return
+
+        # Put the connection back into the pool.
+        try:
+            self.pool.put_nowait(connection)
+        except Full:
+            # perhaps the pool has been reset() after a fork? regardless,
+            # we don't want this connection
+            pass
+
+    def _drain_deferred_releases(self) -> None:
+        while True:
+            try:
+                connection = self._deferred_releases.popleft()
+            except IndexError:
+                break
+            self._release_to_pool(connection)
+
+    def _release_from_finalizer(self, connection: "Connection") -> None:
+        """Schedule a connection for release without blocking on any lock.
+
+        When using a standard ``queue.Queue`` subclass whose mutex is
+        uncontended (including while another thread is sleeping in
+        ``Condition.wait``), immediately return the connection and wake a
+        blocked waiter without taking a blocking lock.
+        """
+        self._deferred_releases.append(connection)
+        if self.pid != getpid():
+            return
+        if self._can_use_stdlib_queue_mutex() and self.pool.mutex.acquire(
+            blocking=False
+        ):
+            try:
+                to_disconnect = self._drain_deferred_into_stdlib_queue_locked()
+            finally:
+                self.pool.mutex.release()
+            _disconnect_connections(to_disconnect)
+
+    def _disconnect_from_finalizer(self) -> None:
+        if self.pid != getpid():
+            return
+        _disconnect_connections(list(self._connections))
+
     def make_connection(self):
         "Make a fresh connection."
         connection = self.connection_class(**self.connection_kwargs)
         self._connections.append(connection)
         return connection
+
+    def _get_from_pool(self):
+        if self.timeout is not None and self.timeout <= 0:
+            self._drain_deferred_releases()
+            return self.pool.get(block=True, timeout=self.timeout)
+
+        deadline = None if self.timeout is None else monotonic() + self.timeout
+        while True:
+            self._drain_deferred_releases()
+            if deadline is None:
+                wait_timeout = _BLOCKING_POOL_WAKE_POLL_SECS
+            else:
+                remaining = deadline - monotonic()
+                if remaining <= 0:
+                    return self.pool.get(block=False)
+                wait_timeout = min(remaining, _BLOCKING_POOL_WAKE_POLL_SECS)
+
+            try:
+                return self.pool.get(block=True, timeout=wait_timeout)
+            except Empty:
+                if deadline is not None and monotonic() >= deadline:
+                    self._drain_deferred_releases()
+                    return self.pool.get(block=False)
 
     def get_connection(self, command_name, *keys, **options):
         """
@@ -1373,11 +1582,13 @@ class BlockingConnectionPool(ConnectionPool):
         # self.timeout then raise a ``ConnectionError``.
         connection = None
         try:
-            connection = self.pool.get(block=True, timeout=self.timeout)
+            connection = self._get_from_pool()
         except Empty:
             # Note that this is not caught by the valkey client and will be
             # raised unless handled by application code. If you want never to
             raise ConnectionError("No connection available.")
+        finally:
+            self._drain_deferred_releases()
 
         # If the ``connection`` is actually ``None`` then that's a cue to make
         # a new connection to add to the pool.
@@ -1410,25 +1621,14 @@ class BlockingConnectionPool(ConnectionPool):
         "Releases the connection back to the pool."
         # Make sure we haven't changed process.
         self._checkpid()
-        if not self.owns_connection(connection):
-            # pool doesn't own this connection. do not add it back
-            # to the pool. instead add a None value which is a placeholder
-            # that will cause the pool to recreate the connection if
-            # its needed.
-            connection.disconnect()
-            self.pool.put_nowait(None)
-            return
-
-        # Put the connection back into the pool.
-        try:
-            self.pool.put_nowait(connection)
-        except Full:
-            # perhaps the pool has been reset() after a fork? regardless,
-            # we don't want this connection
-            pass
+        self._drain_deferred_releases()
+        self._release_to_pool(connection)
+        self._drain_deferred_releases()
 
     def disconnect(self, _: bool = True) -> None:
         "Disconnects all connections in the pool."
         self._checkpid()
-        for connection in self._connections:
+        self._drain_deferred_releases()
+        for connection in list(self._connections):
             connection.disconnect()
+        self._drain_deferred_releases()
