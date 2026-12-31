@@ -6169,25 +6169,57 @@ class SetCommands(CommandsProtocol):
 
     @overload
     def sismember(
-        self: SyncClientProtocol, name: KeyT, value: FieldT
+        self: SyncClientProtocol,
+        name: KeyT,
+        value: FieldT,
+        xx: Literal[False] = False,
     ) -> Literal[0] | Literal[1]: ...
 
     @overload
     def sismember(
-        self: AsyncClientProtocol, name: KeyT, value: FieldT
+        self: AsyncClientProtocol,
+        name: KeyT,
+        value: FieldT,
+        xx: Literal[False] = False,
     ) -> Awaitable[Literal[0] | Literal[1]]: ...
 
+    @overload
     def sismember(
-        self, name: KeyT, value: FieldT
-    ) -> Literal[0] | Literal[1] | Awaitable[Literal[0] | Literal[1]]:
+        self: SyncClientProtocol,
+        name: KeyT,
+        value: FieldT,
+        xx: Literal[True],
+    ) -> Literal[-1] | Literal[0] | Literal[1]: ...
+
+    @overload
+    def sismember(
+        self: AsyncClientProtocol,
+        name: KeyT,
+        value: FieldT,
+        xx: Literal[True],
+    ) -> Awaitable[Literal[-1] | Literal[0] | Literal[1]]: ...
+
+    def sismember(
+        self, name: KeyT, value: FieldT, xx: bool = False
+    ) -> (
+        Literal[-1]
+        | Literal[0]
+        | Literal[1]
+        | Awaitable[Literal[-1] | Literal[0] | Literal[1]]
+    ):
         """
         Return whether ``value`` is a member of set ``name``:
         - 1 if the value is a member of the set.
-        - 0 if the value is not a member of the set or if key does not exist.
+        - 0 if the value is not a member of the set, or if the key does
+          not exist and ``xx`` is not set.
+        - -1 if the key does not exist and ``xx`` is set (Valkey 9.2+).
 
         For more information see https://valkey.io/commands/sismember
         """
-        return self.execute_command("SISMEMBER", name, value, keys=[name])
+        pieces: list[Any] = ["SISMEMBER", name, value]
+        if xx:
+            pieces.append("XX")
+        return self.execute_command(*pieces, keys=[name])
 
     @overload
     def smembers(self: SyncClientProtocol, name: KeyT) -> list[StringTypeT]: ...
