@@ -8383,6 +8383,8 @@ class SortedSetCommands(CommandsProtocol):
         score_cast_func: Callable[[StringTypeT], Any] | None = float,
         offset: int | None = None,
         num: int | None = None,
+        *,
+        xx: bool = False,
     ) -> ResponseT:
         if byscore and bylex:
             raise DataError("``byscore`` and ``bylex`` cannot be specified together.")
@@ -8406,6 +8408,8 @@ class SortedSetCommands(CommandsProtocol):
             pieces.extend(["LIMIT", offset, num])
         if withscores:
             pieces.append("WITHSCORES")
+        if xx:
+            pieces.append("XX")
         options: dict[str, Any] = {
             "withscores": withscores,
             "score_cast_func": score_cast_func,
@@ -8426,6 +8430,8 @@ class SortedSetCommands(CommandsProtocol):
         bylex: bool = False,
         offset: int | None = None,
         num: int | None = None,
+        *,
+        xx: Literal[False] = False,
     ) -> list[StringTypeT]: ...
 
     @overload
@@ -8441,6 +8447,8 @@ class SortedSetCommands(CommandsProtocol):
         bylex: bool = False,
         offset: int | None = None,
         num: int | None = None,
+        *,
+        xx: Literal[False] = False,
     ) -> Awaitable[list[StringTypeT]]: ...
 
     @overload
@@ -8457,6 +8465,7 @@ class SortedSetCommands(CommandsProtocol):
         bylex: bool = False,
         offset: int | None = None,
         num: int | None = None,
+        xx: Literal[False] = False,
     ) -> ZSetScorePairsT: ...
 
     @overload
@@ -8473,6 +8482,7 @@ class SortedSetCommands(CommandsProtocol):
         bylex: bool = False,
         offset: int | None = None,
         num: int | None = None,
+        xx: Literal[False] = False,
     ) -> Awaitable[ZSetScorePairsT]: ...
 
     @overload
@@ -8488,6 +8498,8 @@ class SortedSetCommands(CommandsProtocol):
         bylex: bool = False,
         offset: int | None = None,
         num: int | None = None,
+        *,
+        xx: Literal[False] = False,
     ) -> list[StringTypeT] | ZSetScorePairsT: ...
 
     @overload
@@ -8503,7 +8515,111 @@ class SortedSetCommands(CommandsProtocol):
         bylex: bool = False,
         offset: int | None = None,
         num: int | None = None,
+        *,
+        xx: Literal[False] = False,
     ) -> Awaitable[list[StringTypeT] | ZSetScorePairsT]: ...
+
+    @overload
+    def zrange(
+        self: SyncClientProtocol,
+        name: KeyT,
+        start: int,
+        end: int,
+        desc: bool = False,
+        withscores: Literal[False] = False,
+        score_cast_func: Callable[[StringTypeT], Any] = float,
+        byscore: bool = False,
+        bylex: bool = False,
+        offset: int | None = None,
+        num: int | None = None,
+        *,
+        xx: bool,
+    ) -> list[StringTypeT] | None: ...
+
+    @overload
+    def zrange(
+        self: AsyncClientProtocol,
+        name: KeyT,
+        start: int,
+        end: int,
+        desc: bool = False,
+        withscores: Literal[False] = False,
+        score_cast_func: Callable[[StringTypeT], Any] = float,
+        byscore: bool = False,
+        bylex: bool = False,
+        offset: int | None = None,
+        num: int | None = None,
+        *,
+        xx: bool,
+    ) -> Awaitable[list[StringTypeT] | None]: ...
+
+    @overload
+    def zrange(
+        self: SyncClientProtocol,
+        name: KeyT,
+        start: int,
+        end: int,
+        desc: bool = False,
+        *,
+        withscores: Literal[True],
+        score_cast_func: Callable[[StringTypeT], Any] = float,
+        byscore: bool = False,
+        bylex: bool = False,
+        offset: int | None = None,
+        num: int | None = None,
+        xx: bool,
+    ) -> ZSetScorePairsT | None: ...
+
+    @overload
+    def zrange(
+        self: AsyncClientProtocol,
+        name: KeyT,
+        start: int,
+        end: int,
+        desc: bool = False,
+        *,
+        withscores: Literal[True],
+        score_cast_func: Callable[[StringTypeT], Any] = float,
+        byscore: bool = False,
+        bylex: bool = False,
+        offset: int | None = None,
+        num: int | None = None,
+        xx: bool,
+    ) -> Awaitable[ZSetScorePairsT | None]: ...
+
+    @overload
+    def zrange(
+        self: SyncClientProtocol,
+        name: KeyT,
+        start: int,
+        end: int,
+        desc: bool = False,
+        withscores: bool = False,
+        score_cast_func: Callable[[StringTypeT], Any] = float,
+        byscore: bool = False,
+        bylex: bool = False,
+        offset: int | None = None,
+        num: int | None = None,
+        *,
+        xx: bool,
+    ) -> list[StringTypeT] | ZSetScorePairsT | None: ...
+
+    @overload
+    def zrange(
+        self: AsyncClientProtocol,
+        name: KeyT,
+        start: int,
+        end: int,
+        desc: bool = False,
+        withscores: bool = False,
+        score_cast_func: Callable[[StringTypeT], Any] = float,
+        byscore: bool = False,
+        bylex: bool = False,
+        offset: int | None = None,
+        num: int | None = None,
+        *,
+        xx: bool,
+    ) -> Awaitable[list[StringTypeT] | ZSetScorePairsT | None]: ...
 
     def zrange(
         self,
@@ -8517,10 +8633,13 @@ class SortedSetCommands(CommandsProtocol):
         bylex: bool = False,
         offset: int | None = None,
         num: int | None = None,
+        *,
+        xx: bool = False,
     ) -> (
         list[StringTypeT]
         | ZSetScorePairsT
-        | Awaitable[list[StringTypeT] | ZSetScorePairsT]
+        | None
+        | Awaitable[list[StringTypeT] | ZSetScorePairsT | None]
     ):
         """
         Return a range of values from sorted set ``name`` between
@@ -8545,8 +8664,11 @@ class SortedSetCommands(CommandsProtocol):
         Valid ``start`` and ``end`` must start with ( or [, in order to specify
         whether the range interval is exclusive or inclusive, respectively.
 
-        ``offset`` and ``num`` are specified, then return a slice of the range.
-        Can't be provided when using ``bylex``.
+        With ``byscore`` or ``bylex``, specify both ``offset`` and ``num``
+        to return a slice of the range.
+
+        With ``xx=True`` (Valkey 9.2+), a missing key returns ``None``.
+        An existing key with no matching members still returns an empty list.
 
         For more information see https://valkey.io/commands/zrange
         """
@@ -8554,7 +8676,7 @@ class SortedSetCommands(CommandsProtocol):
         # because it was supported in 3.5.3 (of redis-py)
         if not byscore and not bylex and (offset is None and num is None) and desc:
             return self.zrevrange(  # type: ignore[misc]
-                name, start, end, withscores, score_cast_func
+                name, start, end, withscores, score_cast_func, xx=xx
             )
 
         return self._zrange(
@@ -8570,6 +8692,7 @@ class SortedSetCommands(CommandsProtocol):
             score_cast_func,
             offset,
             num,
+            xx=xx,
         )
 
     @overload
@@ -8580,6 +8703,8 @@ class SortedSetCommands(CommandsProtocol):
         end: int,
         withscores: Literal[False] = False,
         score_cast_func: Callable[[StringTypeT], Any] = float,
+        *,
+        xx: Literal[False] = False,
     ) -> list[StringTypeT]: ...
 
     @overload
@@ -8590,6 +8715,8 @@ class SortedSetCommands(CommandsProtocol):
         end: int,
         withscores: Literal[False] = False,
         score_cast_func: Callable[[StringTypeT], Any] = float,
+        *,
+        xx: Literal[False] = False,
     ) -> Awaitable[list[StringTypeT]]: ...
 
     @overload
@@ -8600,6 +8727,8 @@ class SortedSetCommands(CommandsProtocol):
         end: int,
         withscores: Literal[True],
         score_cast_func: Callable[[StringTypeT], Any] = float,
+        *,
+        xx: Literal[False] = False,
     ) -> ZSetScorePairsT: ...
 
     @overload
@@ -8610,6 +8739,8 @@ class SortedSetCommands(CommandsProtocol):
         end: int,
         withscores: Literal[True],
         score_cast_func: Callable[[StringTypeT], Any] = float,
+        *,
+        xx: Literal[False] = False,
     ) -> Awaitable[ZSetScorePairsT]: ...
 
     @overload
@@ -8620,6 +8751,8 @@ class SortedSetCommands(CommandsProtocol):
         end: int,
         withscores: bool = False,
         score_cast_func: Callable[[StringTypeT], Any] = float,
+        *,
+        xx: Literal[False] = False,
     ) -> list[StringTypeT] | ZSetScorePairsT: ...
 
     @overload
@@ -8630,7 +8763,81 @@ class SortedSetCommands(CommandsProtocol):
         end: int,
         withscores: bool = False,
         score_cast_func: Callable[[StringTypeT], Any] = float,
+        *,
+        xx: Literal[False] = False,
     ) -> Awaitable[list[StringTypeT] | ZSetScorePairsT]: ...
+
+    @overload
+    def zrevrange(
+        self: SyncClientProtocol,
+        name: KeyT,
+        start: int,
+        end: int,
+        withscores: Literal[False] = False,
+        score_cast_func: Callable[[StringTypeT], Any] = float,
+        *,
+        xx: bool,
+    ) -> list[StringTypeT] | None: ...
+
+    @overload
+    def zrevrange(
+        self: AsyncClientProtocol,
+        name: KeyT,
+        start: int,
+        end: int,
+        withscores: Literal[False] = False,
+        score_cast_func: Callable[[StringTypeT], Any] = float,
+        *,
+        xx: bool,
+    ) -> Awaitable[list[StringTypeT] | None]: ...
+
+    @overload
+    def zrevrange(
+        self: SyncClientProtocol,
+        name: KeyT,
+        start: int,
+        end: int,
+        withscores: Literal[True],
+        score_cast_func: Callable[[StringTypeT], Any] = float,
+        *,
+        xx: bool,
+    ) -> ZSetScorePairsT | None: ...
+
+    @overload
+    def zrevrange(
+        self: AsyncClientProtocol,
+        name: KeyT,
+        start: int,
+        end: int,
+        withscores: Literal[True],
+        score_cast_func: Callable[[StringTypeT], Any] = float,
+        *,
+        xx: bool,
+    ) -> Awaitable[ZSetScorePairsT | None]: ...
+
+    @overload
+    def zrevrange(
+        self: SyncClientProtocol,
+        name: KeyT,
+        start: int,
+        end: int,
+        withscores: bool = False,
+        score_cast_func: Callable[[StringTypeT], Any] = float,
+        *,
+        xx: bool,
+    ) -> list[StringTypeT] | ZSetScorePairsT | None: ...
+
+    @overload
+    def zrevrange(
+        self: AsyncClientProtocol,
+        name: KeyT,
+        start: int,
+        end: int,
+        withscores: bool = False,
+        score_cast_func: Callable[[StringTypeT], Any] = float,
+        *,
+        xx: bool,
+    ) -> Awaitable[list[StringTypeT] | ZSetScorePairsT | None]: ...
 
     def zrevrange(
         self,
@@ -8639,10 +8846,13 @@ class SortedSetCommands(CommandsProtocol):
         end: int,
         withscores: bool = False,
         score_cast_func: Callable[[StringTypeT], Any] = float,
+        *,
+        xx: bool = False,
     ) -> (
         list[StringTypeT]
         | ZSetScorePairsT
-        | Awaitable[list[StringTypeT] | ZSetScorePairsT]
+        | None
+        | Awaitable[list[StringTypeT] | ZSetScorePairsT | None]
     ):
         """
         Return a range of values from sorted set ``name`` between
@@ -8655,11 +8865,16 @@ class SortedSetCommands(CommandsProtocol):
 
         ``score_cast_func`` a callable used to cast the score return value
 
+        With ``xx=True`` (Valkey 9.2+), a missing key returns ``None``.
+        An existing key with no matching members still returns an empty list.
+
         For more information see https://valkey.io/commands/zrevrange
         """
         pieces: list[Any] = ["ZREVRANGE", name, start, end]
         if withscores:
             pieces.append(b"WITHSCORES")
+        if xx:
+            pieces.append("XX")
         options: dict[str, Any] = {
             "withscores": withscores,
             "score_cast_func": score_cast_func,
@@ -8753,6 +8968,8 @@ class SortedSetCommands(CommandsProtocol):
         max: EncodableT,
         start: int | None = None,
         num: int | None = None,
+        *,
+        xx: Literal[False] = False,
     ) -> list[StringTypeT]: ...
 
     @overload
@@ -8763,7 +8980,33 @@ class SortedSetCommands(CommandsProtocol):
         max: EncodableT,
         start: int | None = None,
         num: int | None = None,
+        *,
+        xx: Literal[False] = False,
     ) -> Awaitable[list[StringTypeT]]: ...
+
+    @overload
+    def zrangebylex(
+        self: SyncClientProtocol,
+        name: KeyT,
+        min: EncodableT,
+        max: EncodableT,
+        start: int | None = None,
+        num: int | None = None,
+        *,
+        xx: bool,
+    ) -> list[StringTypeT] | None: ...
+
+    @overload
+    def zrangebylex(
+        self: AsyncClientProtocol,
+        name: KeyT,
+        min: EncodableT,
+        max: EncodableT,
+        start: int | None = None,
+        num: int | None = None,
+        *,
+        xx: bool,
+    ) -> Awaitable[list[StringTypeT] | None]: ...
 
     def zrangebylex(
         self,
@@ -8772,13 +9015,18 @@ class SortedSetCommands(CommandsProtocol):
         max: EncodableT,
         start: int | None = None,
         num: int | None = None,
-    ) -> list[StringTypeT] | Awaitable[list[StringTypeT]]:
+        *,
+        xx: bool = False,
+    ) -> list[StringTypeT] | None | Awaitable[list[StringTypeT] | None]:
         """
         Return the lexicographical range of values from sorted set ``name``
         between ``min`` and ``max``.
 
         If ``start`` and ``num`` are specified, then return a slice of the
         range.
+
+        With ``xx=True`` (Valkey 9.2+), a missing key returns ``None``.
+        An existing key with no matching members still returns an empty list.
 
         For more information see https://valkey.io/commands/zrangebylex
         """
@@ -8787,6 +9035,8 @@ class SortedSetCommands(CommandsProtocol):
         pieces: list[Any] = ["ZRANGEBYLEX", name, min, max]
         if start is not None and num is not None:
             pieces.extend([b"LIMIT", start, num])
+        if xx:
+            pieces.append("XX")
         return self.execute_command(*pieces, keys=[name])
 
     @overload
@@ -8797,6 +9047,8 @@ class SortedSetCommands(CommandsProtocol):
         min: EncodableT,
         start: int | None = None,
         num: int | None = None,
+        *,
+        xx: Literal[False] = False,
     ) -> list[StringTypeT]: ...
 
     @overload
@@ -8807,7 +9059,33 @@ class SortedSetCommands(CommandsProtocol):
         min: EncodableT,
         start: int | None = None,
         num: int | None = None,
+        *,
+        xx: Literal[False] = False,
     ) -> Awaitable[list[StringTypeT]]: ...
+
+    @overload
+    def zrevrangebylex(
+        self: SyncClientProtocol,
+        name: KeyT,
+        max: EncodableT,
+        min: EncodableT,
+        start: int | None = None,
+        num: int | None = None,
+        *,
+        xx: bool,
+    ) -> list[StringTypeT] | None: ...
+
+    @overload
+    def zrevrangebylex(
+        self: AsyncClientProtocol,
+        name: KeyT,
+        max: EncodableT,
+        min: EncodableT,
+        start: int | None = None,
+        num: int | None = None,
+        *,
+        xx: bool,
+    ) -> Awaitable[list[StringTypeT] | None]: ...
 
     def zrevrangebylex(
         self,
@@ -8816,13 +9094,18 @@ class SortedSetCommands(CommandsProtocol):
         min: EncodableT,
         start: int | None = None,
         num: int | None = None,
-    ) -> list[StringTypeT] | Awaitable[list[StringTypeT]]:
+        *,
+        xx: bool = False,
+    ) -> list[StringTypeT] | None | Awaitable[list[StringTypeT] | None]:
         """
         Return the reversed lexicographical range of values from sorted set
         ``name`` between ``max`` and ``min``.
 
         If ``start`` and ``num`` are specified, then return a slice of the
         range.
+
+        With ``xx=True`` (Valkey 9.2+), a missing key returns ``None``.
+        An existing key with no matching members still returns an empty list.
 
         For more information see https://valkey.io/commands/zrevrangebylex
         """
@@ -8831,6 +9114,8 @@ class SortedSetCommands(CommandsProtocol):
         pieces: list[Any] = ["ZREVRANGEBYLEX", name, max, min]
         if start is not None and num is not None:
             pieces.extend(["LIMIT", start, num])
+        if xx:
+            pieces.append("XX")
         return self.execute_command(*pieces, keys=[name])
 
     @overload
@@ -8843,6 +9128,8 @@ class SortedSetCommands(CommandsProtocol):
         num: int | None = None,
         withscores: Literal[False] = False,
         score_cast_func: Callable[[StringTypeT], Any] = float,
+        *,
+        xx: Literal[False] = False,
     ) -> list[StringTypeT]: ...
 
     @overload
@@ -8855,6 +9142,8 @@ class SortedSetCommands(CommandsProtocol):
         num: int | None = None,
         withscores: Literal[False] = False,
         score_cast_func: Callable[[StringTypeT], Any] = float,
+        *,
+        xx: Literal[False] = False,
     ) -> Awaitable[list[StringTypeT]]: ...
 
     @overload
@@ -8868,6 +9157,7 @@ class SortedSetCommands(CommandsProtocol):
         *,
         withscores: Literal[True],
         score_cast_func: Callable[[StringTypeT], Any] = float,
+        xx: Literal[False] = False,
     ) -> ZSetScorePairsT: ...
 
     @overload
@@ -8881,6 +9171,7 @@ class SortedSetCommands(CommandsProtocol):
         *,
         withscores: Literal[True],
         score_cast_func: Callable[[StringTypeT], Any] = float,
+        xx: Literal[False] = False,
     ) -> Awaitable[ZSetScorePairsT]: ...
 
     @overload
@@ -8893,6 +9184,8 @@ class SortedSetCommands(CommandsProtocol):
         num: int | None = None,
         withscores: bool = False,
         score_cast_func: Callable[[StringTypeT], Any] = float,
+        *,
+        xx: Literal[False] = False,
     ) -> list[StringTypeT] | ZSetScorePairsT: ...
 
     @overload
@@ -8905,7 +9198,93 @@ class SortedSetCommands(CommandsProtocol):
         num: int | None = None,
         withscores: bool = False,
         score_cast_func: Callable[[StringTypeT], Any] = float,
+        *,
+        xx: Literal[False] = False,
     ) -> Awaitable[list[StringTypeT] | ZSetScorePairsT]: ...
+
+    @overload
+    def zrangebyscore(
+        self: SyncClientProtocol,
+        name: KeyT,
+        min: ZScoreBoundT,
+        max: ZScoreBoundT,
+        start: int | None = None,
+        num: int | None = None,
+        withscores: Literal[False] = False,
+        score_cast_func: Callable[[StringTypeT], Any] = float,
+        *,
+        xx: bool,
+    ) -> list[StringTypeT] | None: ...
+
+    @overload
+    def zrangebyscore(
+        self: AsyncClientProtocol,
+        name: KeyT,
+        min: ZScoreBoundT,
+        max: ZScoreBoundT,
+        start: int | None = None,
+        num: int | None = None,
+        withscores: Literal[False] = False,
+        score_cast_func: Callable[[StringTypeT], Any] = float,
+        *,
+        xx: bool,
+    ) -> Awaitable[list[StringTypeT] | None]: ...
+
+    @overload
+    def zrangebyscore(
+        self: SyncClientProtocol,
+        name: KeyT,
+        min: ZScoreBoundT,
+        max: ZScoreBoundT,
+        start: int | None = None,
+        num: int | None = None,
+        *,
+        withscores: Literal[True],
+        score_cast_func: Callable[[StringTypeT], Any] = float,
+        xx: bool,
+    ) -> ZSetScorePairsT | None: ...
+
+    @overload
+    def zrangebyscore(
+        self: AsyncClientProtocol,
+        name: KeyT,
+        min: ZScoreBoundT,
+        max: ZScoreBoundT,
+        start: int | None = None,
+        num: int | None = None,
+        *,
+        withscores: Literal[True],
+        score_cast_func: Callable[[StringTypeT], Any] = float,
+        xx: bool,
+    ) -> Awaitable[ZSetScorePairsT | None]: ...
+
+    @overload
+    def zrangebyscore(
+        self: SyncClientProtocol,
+        name: KeyT,
+        min: ZScoreBoundT,
+        max: ZScoreBoundT,
+        start: int | None = None,
+        num: int | None = None,
+        withscores: bool = False,
+        score_cast_func: Callable[[StringTypeT], Any] = float,
+        *,
+        xx: bool,
+    ) -> list[StringTypeT] | ZSetScorePairsT | None: ...
+
+    @overload
+    def zrangebyscore(
+        self: AsyncClientProtocol,
+        name: KeyT,
+        min: ZScoreBoundT,
+        max: ZScoreBoundT,
+        start: int | None = None,
+        num: int | None = None,
+        withscores: bool = False,
+        score_cast_func: Callable[[StringTypeT], Any] = float,
+        *,
+        xx: bool,
+    ) -> Awaitable[list[StringTypeT] | ZSetScorePairsT | None]: ...
 
     def zrangebyscore(
         self,
@@ -8916,10 +9295,13 @@ class SortedSetCommands(CommandsProtocol):
         num: int | None = None,
         withscores: bool = False,
         score_cast_func: Callable[[StringTypeT], Any] = float,
+        *,
+        xx: bool = False,
     ) -> (
         list[StringTypeT]
         | ZSetScorePairsT
-        | Awaitable[list[StringTypeT] | ZSetScorePairsT]
+        | None
+        | Awaitable[list[StringTypeT] | ZSetScorePairsT | None]
     ):
         """
         Return a range of values from the sorted set ``name`` with scores
@@ -8933,6 +9315,9 @@ class SortedSetCommands(CommandsProtocol):
 
         ``score_cast_func`` a callable used to cast the score return value
 
+        With ``xx=True`` (Valkey 9.2+), a missing key returns ``None``.
+        An existing key with no matching members still returns an empty list.
+
         For more information see https://valkey.io/commands/zrangebyscore
         """
         if (start is not None and num is None) or (num is not None and start is None):
@@ -8942,6 +9327,8 @@ class SortedSetCommands(CommandsProtocol):
             pieces.extend(["LIMIT", start, num])
         if withscores:
             pieces.append("WITHSCORES")
+        if xx:
+            pieces.append("XX")
         options: dict[str, Any] = {
             "withscores": withscores,
             "score_cast_func": score_cast_func,
@@ -8959,6 +9346,8 @@ class SortedSetCommands(CommandsProtocol):
         num: int | None = None,
         withscores: Literal[False] = False,
         score_cast_func: Callable[[StringTypeT], Any] = float,
+        *,
+        xx: Literal[False] = False,
     ) -> list[StringTypeT]: ...
 
     @overload
@@ -8971,6 +9360,8 @@ class SortedSetCommands(CommandsProtocol):
         num: int | None = None,
         withscores: Literal[False] = False,
         score_cast_func: Callable[[StringTypeT], Any] = float,
+        *,
+        xx: Literal[False] = False,
     ) -> Awaitable[list[StringTypeT]]: ...
 
     @overload
@@ -8984,6 +9375,7 @@ class SortedSetCommands(CommandsProtocol):
         *,
         withscores: Literal[True],
         score_cast_func: Callable[[StringTypeT], Any] = float,
+        xx: Literal[False] = False,
     ) -> ZSetScorePairsT: ...
 
     @overload
@@ -8997,6 +9389,7 @@ class SortedSetCommands(CommandsProtocol):
         *,
         withscores: Literal[True],
         score_cast_func: Callable[[StringTypeT], Any] = float,
+        xx: Literal[False] = False,
     ) -> Awaitable[ZSetScorePairsT]: ...
 
     @overload
@@ -9009,6 +9402,8 @@ class SortedSetCommands(CommandsProtocol):
         num: int | None = None,
         withscores: bool = False,
         score_cast_func: Callable[[StringTypeT], Any] = float,
+        *,
+        xx: Literal[False] = False,
     ) -> list[StringTypeT] | ZSetScorePairsT: ...
 
     @overload
@@ -9021,7 +9416,93 @@ class SortedSetCommands(CommandsProtocol):
         num: int | None = None,
         withscores: bool = False,
         score_cast_func: Callable[[StringTypeT], Any] = float,
+        *,
+        xx: Literal[False] = False,
     ) -> Awaitable[list[StringTypeT] | ZSetScorePairsT]: ...
+
+    @overload
+    def zrevrangebyscore(
+        self: SyncClientProtocol,
+        name: KeyT,
+        max: ZScoreBoundT,
+        min: ZScoreBoundT,
+        start: int | None = None,
+        num: int | None = None,
+        withscores: Literal[False] = False,
+        score_cast_func: Callable[[StringTypeT], Any] = float,
+        *,
+        xx: bool,
+    ) -> list[StringTypeT] | None: ...
+
+    @overload
+    def zrevrangebyscore(
+        self: AsyncClientProtocol,
+        name: KeyT,
+        max: ZScoreBoundT,
+        min: ZScoreBoundT,
+        start: int | None = None,
+        num: int | None = None,
+        withscores: Literal[False] = False,
+        score_cast_func: Callable[[StringTypeT], Any] = float,
+        *,
+        xx: bool,
+    ) -> Awaitable[list[StringTypeT] | None]: ...
+
+    @overload
+    def zrevrangebyscore(
+        self: SyncClientProtocol,
+        name: KeyT,
+        max: ZScoreBoundT,
+        min: ZScoreBoundT,
+        start: int | None = None,
+        num: int | None = None,
+        *,
+        withscores: Literal[True],
+        score_cast_func: Callable[[StringTypeT], Any] = float,
+        xx: bool,
+    ) -> ZSetScorePairsT | None: ...
+
+    @overload
+    def zrevrangebyscore(
+        self: AsyncClientProtocol,
+        name: KeyT,
+        max: ZScoreBoundT,
+        min: ZScoreBoundT,
+        start: int | None = None,
+        num: int | None = None,
+        *,
+        withscores: Literal[True],
+        score_cast_func: Callable[[StringTypeT], Any] = float,
+        xx: bool,
+    ) -> Awaitable[ZSetScorePairsT | None]: ...
+
+    @overload
+    def zrevrangebyscore(
+        self: SyncClientProtocol,
+        name: KeyT,
+        max: ZScoreBoundT,
+        min: ZScoreBoundT,
+        start: int | None = None,
+        num: int | None = None,
+        withscores: bool = False,
+        score_cast_func: Callable[[StringTypeT], Any] = float,
+        *,
+        xx: bool,
+    ) -> list[StringTypeT] | ZSetScorePairsT | None: ...
+
+    @overload
+    def zrevrangebyscore(
+        self: AsyncClientProtocol,
+        name: KeyT,
+        max: ZScoreBoundT,
+        min: ZScoreBoundT,
+        start: int | None = None,
+        num: int | None = None,
+        withscores: bool = False,
+        score_cast_func: Callable[[StringTypeT], Any] = float,
+        *,
+        xx: bool,
+    ) -> Awaitable[list[StringTypeT] | ZSetScorePairsT | None]: ...
 
     def zrevrangebyscore(
         self,
@@ -9032,10 +9513,13 @@ class SortedSetCommands(CommandsProtocol):
         num: int | None = None,
         withscores: bool = False,
         score_cast_func: Callable[[StringTypeT], Any] = float,
+        *,
+        xx: bool = False,
     ) -> (
         list[StringTypeT]
         | ZSetScorePairsT
-        | Awaitable[list[StringTypeT] | ZSetScorePairsT]
+        | None
+        | Awaitable[list[StringTypeT] | ZSetScorePairsT | None]
     ):
         """
         Return a range of values from the sorted set ``name`` with scores
@@ -9049,6 +9533,9 @@ class SortedSetCommands(CommandsProtocol):
 
         ``score_cast_func`` a callable used to cast the score return value
 
+        With ``xx=True`` (Valkey 9.2+), a missing key returns ``None``.
+        An existing key with no matching members still returns an empty list.
+
         For more information see https://valkey.io/commands/zrevrangebyscore
         """
         if (start is not None and num is None) or (num is not None and start is None):
@@ -9058,6 +9545,8 @@ class SortedSetCommands(CommandsProtocol):
             pieces.extend(["LIMIT", start, num])
         if withscores:
             pieces.append("WITHSCORES")
+        if xx:
+            pieces.append("XX")
         options: dict[str, Any] = {
             "withscores": withscores,
             "score_cast_func": score_cast_func,

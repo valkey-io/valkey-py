@@ -2852,6 +2852,48 @@ class TestValkeyCommands:
         )
         assert r.bzmpop(1, "2", ["foo", "bar"], max=True) is None
 
+    @skip_if_server_version_lt("9.2.0")
+    @pytest.mark.parametrize(
+        "command, bounds, options, expected",
+        [
+            ("zrange", (0, -1), {}, [b"a1", b"a2"]),
+            ("zrange", (0, -1), {"desc": True}, [b"a2", b"a1"]),
+            ("zrange", (0, 2), {"byscore": True, "offset": 1, "num": 1}, [b"a2"]),
+            ("zrange", ("-", "[a1"), {"bylex": True}, [b"a1"]),
+            ("zrevrange", (0, -1), {}, [b"a2", b"a1"]),
+            ("zrangebyscore", (0, 2), {}, [b"a1", b"a2"]),
+            ("zrevrangebyscore", (2, 0), {}, [b"a2", b"a1"]),
+            ("zrangebylex", ("-", "+"), {"start": 1, "num": 1}, [b"a2"]),
+            ("zrevrangebylex", ("+", "-"), {"start": 1, "num": 1}, [b"a1"]),
+        ],
+    )
+    def test_zrange_xx(self, r, command, bounds, options, expected):
+        query = getattr(r, command)
+        assert query("a", *bounds, **options) == []
+        assert query("a", *bounds, xx=False, **options) == []
+        assert query("a", *bounds, xx=True, **options) is None
+
+        r.zadd("a", {"a1": 1, "a2": 1})
+        assert query("a", *bounds, xx=True, **options) == expected
+
+    @skip_if_server_version_lt("9.2.0")
+    @pytest.mark.parametrize(
+        "command, bounds, empty_bounds",
+        [
+            ("zrange", (0, -1), (1, 2)),
+            ("zrevrange", (0, -1), (1, 2)),
+            ("zrangebyscore", (0, 2), (2, 3)),
+            ("zrevrangebyscore", (2, 0), (3, 2)),
+        ],
+    )
+    def test_zrange_xx_withscores(self, r, command, bounds, empty_bounds):
+        query = getattr(r, command)
+        assert query("a", *bounds, withscores=True, xx=True) is None
+        r.zadd("a", {"a1": 1})
+        assert query("a", *empty_bounds, withscores=True, xx=True) == []
+        result = query("a", *bounds, withscores=True, xx=True)
+        assert_resp_response(r, result, [(b"a1", 1.0)], [[b"a1", 1.0]])
+
     def test_zrange(self, r):
         r.zadd("a", {"a1": 1, "a2": 2, "a3": 3})
         assert r.zrange("a", 0, 1) == [b"a1", b"a2"]

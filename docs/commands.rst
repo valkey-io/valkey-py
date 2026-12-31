@@ -13,6 +13,17 @@ Getting and settings data in valkey::
    r.set('mykey', 'thevalueofmykey')
    r.get('mykey')
 
+On Valkey 9.2 and later, pass ``xx=True`` to distinguish a missing sorted set
+from a range with no matching members::
+
+   r.zadd('leaderboard', {'alice': 10})
+   assert r.zrange('leaderboard', 1, 2, xx=True) == []
+   assert r.zrange('missing', 0, -1, xx=True) is None
+
+Without ``xx``, both queries return an empty list. The option also works with
+``zrevrange``, ``zrangebyscore``, ``zrevrangebyscore``, ``zrangebylex`` and
+``zrevrangebylex``.
+
 .. autoclass:: valkey.commands.core.CoreCommands
    :inherited-members:
 
