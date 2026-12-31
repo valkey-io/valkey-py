@@ -2450,6 +2450,10 @@ class TestNodesManager:
         assert lb.get_server_index(primary1_name, list1_size) == 0
         assert lb.get_server_index(primary2_name, list2_size) == 0
 
+        # the list of slot 1 became shorter
+        assert lb.get_server_index(primary1_name, list1_size) == 1
+        assert lb.get_server_index(primary1_name, 2) == 0
+
     async def test_same_moved_error_twice(self):
         """
         Test that two commands redirected by the same failover don't make the

@@ -682,11 +682,11 @@ class ValkeyCluster(AbstractValkeyCluster, ValkeyClusterCommands):
             self.user_on_connect_func(connection)
 
     def get_valkey_connection(self, node):
-        if not node.valkey_connection:
+        # Another thread can reset the node's connection to None at any moment
+        while (valkey_connection := node.valkey_connection) is None:
             with self._lock:
-                if not node.valkey_connection:
-                    self.nodes_manager.create_valkey_connections([node])
-        return node.valkey_connection
+                self.nodes_manager.create_valkey_connections([node])
+        return valkey_connection
 
     def get_node(self, host=None, port=None, node_name=None):
         return self.nodes_manager.get_node(host, port, node_name)
@@ -710,10 +710,11 @@ class ValkeyCluster(AbstractValkeyCluster, ValkeyClusterCommands):
         returned.
         """
         slot = self.keyslot(key)
-        slot_cache = self.nodes_manager.slots_cache.get(slot)
-        if slot_cache is None or len(slot_cache) == 0:
+        # Use a copy, as another thread can change the list
+        slot_cache = list(self.nodes_manager.slots_cache.get(slot) or ())
+        if not slot_cache:
             raise SlotNotCoveredError(f'Slot "{slot}" is not covered by the cluster.')
-        if replica and len(self.nodes_manager.slots_cache[slot]) < 2:
+        if replica and len(slot_cache) < 2:
             return None
         elif replica:
             node_idx = 1
@@ -946,7 +947,7 @@ class ValkeyCluster(AbstractValkeyCluster, ValkeyClusterCommands):
 
         So, don't use this function with EVAL or EVALSHA.
         """
-        valkey_conn = self.get_default_node().valkey_connection
+        valkey_conn = self.get_valkey_connection(self.get_default_node())
         return self.commands_parser.get_keys(valkey_conn, *args)
 
     def determine_slot(self, *args):
@@ -1319,7 +1320,10 @@ class LoadBalancer:
         self.start_index = start_index
 
     def get_server_index(self, primary: str, list_size: int) -> int:
-        server_index = self.primary_to_idx.setdefault(primary, self.start_index)
+        # The list may have become shorter since the last call
+        server_index = (
+            self.primary_to_idx.setdefault(primary, self.start_index) % list_size
+        )
         # Update the index
         self.primary_to_idx[primary] = (server_index + 1) % list_size
         return server_index
@@ -1433,7 +1437,9 @@ class NodesManager:
                 if self._moved_exception:
                     self._update_moved_slots()
 
-        if self.slots_cache.get(slot) is None or len(self.slots_cache[slot]) == 0:
+        # Use a copy, as another thread can change the list
+        slot_nodes = list(self.slots_cache.get(slot) or ())
+        if not slot_nodes:
             raise SlotNotCoveredError(
                 f'Slot "{slot}" not covered by the cluster. '
                 f'"require_full_coverage={self._require_full_coverage}"'
@@ -1441,23 +1447,18 @@ class NodesManager:
 
         if read_from_replicas is True:
             # get the server index in a Round-Robin manner
-            primary_name = self.slots_cache[slot][0].name
             node_idx = self.read_load_balancer.get_server_index(
-                primary_name, len(self.slots_cache[slot])
+                slot_nodes[0].name, len(slot_nodes)
             )
-        elif (
-            server_type is None
-            or server_type == PRIMARY
-            or len(self.slots_cache[slot]) == 1
-        ):
+        elif server_type is None or server_type == PRIMARY or len(slot_nodes) == 1:
             # return a primary
             node_idx = 0
         else:
             # return a replica
             # randomly choose one of the replicas
-            node_idx = random.randint(1, len(self.slots_cache[slot]) - 1)
+            node_idx = random.randint(1, len(slot_nodes) - 1)
 
-        return self.slots_cache[slot][node_idx]
+        return slot_nodes[node_idx]
 
     def get_nodes_by_server_type(self, server_type):
         """
@@ -1544,9 +1545,8 @@ class NodesManager:
         # and with dynamic_startup_nodes it is the same object as nodes_cache.
         for startup_node in list(self.startup_nodes.values()):
             try:
-                if startup_node.valkey_connection:
-                    r = startup_node.valkey_connection
-                else:
+                r = startup_node.valkey_connection
+                if r is None:
                     # Create a new Valkey connection
                     r = self.create_valkey_node(
                         startup_node.host, startup_node.port, **kwargs
