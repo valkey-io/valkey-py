@@ -1272,19 +1272,23 @@ class NodesManager:
                 e.host, e.port, PRIMARY, **self.connection_kwargs
             )
             self.set_nodes(self.nodes_cache, {redirected_node.name: redirected_node})
-        if redirected_node in self.slots_cache[e.slot_id]:
+        slot_nodes = self.slots_cache.get(e.slot_id, [])
+        if slot_nodes and slot_nodes[0] == redirected_node:
+            # Another task has already handled the same redirect.
+            pass
+        elif redirected_node in slot_nodes:
             # The MOVED error resulted from a failover, and the new slot owner
             # had previously been a replica.
-            old_primary = self.slots_cache[e.slot_id][0]
-            # Update the old primary to be a replica and add it to the end of
-            # the slot's node list
+            old_primary = slot_nodes[0]
             old_primary.server_type = REPLICA
-            self.slots_cache[e.slot_id].append(old_primary)
-            # Remove the old replica, which is now a primary, from the slot's
-            # node list
-            self.slots_cache[e.slot_id].remove(redirected_node)
-            # Override the old primary with the new one
-            self.slots_cache[e.slot_id][0] = redirected_node
+            # Put the new primary first, and the old one, which is now a
+            # replica, last. The list is shared by all slots of the shard, so
+            # change it in place.
+            slot_nodes[:] = [
+                redirected_node,
+                *(node for node in slot_nodes[1:] if node != redirected_node),
+                old_primary,
+            ]
             if self.default_node == old_primary:
                 # Update the default node with the new primary
                 self.default_node = redirected_node

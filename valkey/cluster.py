@@ -1382,6 +1382,9 @@ class NodesManager:
         Update the slot's node with the redirected one
         """
         e = self._moved_exception
+        if e is None:
+            # Another thread has just refreshed the topology
+            return
         redirected_node = self.get_node(host=e.host, port=e.port)
         if redirected_node is not None:
             # The node already exists
@@ -1392,19 +1395,23 @@ class NodesManager:
             # This is a new node, we will add it to the nodes cache
             redirected_node = ClusterNode(e.host, e.port, PRIMARY)
             self.nodes_cache[redirected_node.name] = redirected_node
-        if redirected_node in self.slots_cache[e.slot_id]:
+        slot_nodes = self.slots_cache.get(e.slot_id, [])
+        if slot_nodes and slot_nodes[0] == redirected_node:
+            # Another thread has already handled the same redirect.
+            pass
+        elif redirected_node in slot_nodes:
             # The MOVED error resulted from a failover, and the new slot owner
             # had previously been a replica.
-            old_primary = self.slots_cache[e.slot_id][0]
-            # Update the old primary to be a replica and add it to the end of
-            # the slot's node list
+            old_primary = slot_nodes[0]
             old_primary.server_type = REPLICA
-            self.slots_cache[e.slot_id].append(old_primary)
-            # Remove the old replica, which is now a primary, from the slot's
-            # node list
-            self.slots_cache[e.slot_id].remove(redirected_node)
-            # Override the old primary with the new one
-            self.slots_cache[e.slot_id][0] = redirected_node
+            # Put the new primary first, and the old one, which is now a
+            # replica, last. The list is shared by all slots of the shard, so
+            # change it in place.
+            slot_nodes[:] = [
+                redirected_node,
+                *(node for node in slot_nodes[1:] if node != redirected_node),
+                old_primary,
+            ]
             if self.default_node == old_primary:
                 # Update the default node with the new primary
                 self.default_node = redirected_node
@@ -1413,8 +1420,9 @@ class NodesManager:
             # shard. We need to remove all current nodes from the slot's list
             # (including replications) and add just the new node.
             self.slots_cache[e.slot_id] = [redirected_node]
-        # Reset moved_exception
-        self._moved_exception = None
+        # Reset moved_exception, unless another thread has set a new one
+        if self._moved_exception is e:
+            self._moved_exception = None
 
     def get_node_from_slot(self, slot, read_from_replicas=False, server_type=None):
         """

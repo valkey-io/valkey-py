@@ -2450,6 +2450,36 @@ class TestNodesManager:
         assert lb.get_server_index(primary1_name, list1_size) == 0
         assert lb.get_server_index(primary2_name, list2_size) == 0
 
+    async def test_same_moved_error_twice(self):
+        """
+        Test that two commands redirected by the same failover don't make the
+        new primary a replica.
+        """
+        r = await get_mocked_valkey_client(host=default_host, port=default_port)
+        n_manager = r.nodes_manager
+        old_primary = r.get_node(default_host, 7000)
+        new_primary = r.get_node(default_host, 7003)
+
+        for _ in range(2):
+            n_manager._moved_exception = MovedError("0 127.0.0.1:7003")
+            assert n_manager.get_node_from_slot(0) is new_primary
+
+        # the whole shard fails over
+        for slot in (0, 8191):
+            assert n_manager.slots_cache[slot] == [new_primary, old_primary]
+        assert new_primary.server_type == PRIMARY
+        assert old_primary.server_type == REPLICA
+
+    async def test_moved_error_for_uncovered_slot(self):
+        r = await get_mocked_valkey_client(host=default_host, port=default_port)
+        n_manager = r.nodes_manager
+        del n_manager.slots_cache[0]
+        n_manager._moved_exception = MovedError("0 127.0.0.1:7001")
+
+        node = n_manager.get_node_from_slot(0)
+
+        assert node == r.get_node(default_host, 7001)
+
     async def test_init_slots_cache_not_all_slots_covered(self) -> None:
         """
         Test that if not all slots are covered it should raise an exception
