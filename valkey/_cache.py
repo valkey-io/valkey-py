@@ -254,8 +254,7 @@ class _LocalCache(AbstractCache):
         # Also called in a forked child: the inherited lock may be held by a thread
         # that does not exist there, and the entries may be half-updated.
         #
-        # Reentrant because garbage collection can run Connection.__del__, which
-        # flushes the cache, while this thread already holds the lock.
+        # Reentrant because some operations use delete_command().
         self._lock = threading.RLock()
         self._flush_pending = False
         self.cache: OrderedDict[str | Sequence[str], dict[str, Any]] = OrderedDict()
@@ -358,6 +357,10 @@ class _LocalCache(AbstractCache):
         # waiting for that one: garbage collection can run PubSub.__del__, which
         # releases a connection, at any time.
         self._flush_pending = True
+        # Garbage collection can also run this in the middle of an operation of the
+        # same thread. Let the next operation flush, or this one could fail.
+        if self._lock._is_owned():  # type: ignore[attr-defined]
+            return
         if self._lock.acquire(blocking=False):
             try:
                 self._flush_if_pending()

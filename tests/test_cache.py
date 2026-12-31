@@ -140,6 +140,35 @@ class TestLocalCacheThreadSafety:
         cache.set(("GET", "foo"), b"baz", ["foo"])
         assert cache.get(("GET", "foo")) == b"baz"
 
+    def test_flush_during_get(self):
+        # garbage collection can run Connection.__del__ at any time
+        cache = _LocalCache()
+        cache.set(("GET", "foo"), b"bar", ["foo"])
+        update_access = cache._update_access
+
+        def flush(command):
+            update_access(command)
+            cache.flush()
+
+        with mock.patch.object(cache, "_update_access", flush):
+            assert cache.get(("GET", "foo")) == b"bar"
+        assert cache.get(("GET", "foo")) is None
+
+    def test_flush_during_set(self):
+        cache = _LocalCache()
+        update_map = cache._update_key_commands_map
+
+        def flush(keys, command):
+            cache.flush()
+            update_map(keys, command)
+
+        with mock.patch.object(cache, "_update_key_commands_map", flush):
+            cache.set(("GET", "foo"), b"bar", ["foo"])
+        assert cache.get(("GET", "foo")) is None
+        assert not cache.cache
+        assert not cache.key_commands_map
+        assert not cache.commands_ttl_list
+
     @pytest.mark.parametrize(
         "method, args",
         [
