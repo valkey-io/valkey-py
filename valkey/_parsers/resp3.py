@@ -1,10 +1,15 @@
 from logging import getLogger
 from typing import Any, Union
 
-from ..exceptions import ConnectionError, InvalidResponse, ResponseError
+from ..exceptions import (
+    ConnectionClosedError,
+    ConnectionError,
+    InvalidResponse,
+    ResponseError,
+)
 from ..typing import EncodableT
 from .base import _AsyncRESPBase, _RESPBase
-from .socket import SERVER_CLOSED_CONNECTION_ERROR
+from .socket import CLIENT_CLOSED_CONNECTION_ERROR, SERVER_CLOSED_CONNECTION_ERROR
 
 _INVALIDATION_MESSAGE = [b"invalidate", "invalidate"]
 
@@ -23,21 +28,29 @@ class _RESP3Parser(_RESPBase):
         return response
 
     def read_response(self, disable_decoding=False, push_request=False):
-        pos = self._buffer.get_pos() if self._buffer else None
+        # Use one buffer for the whole response: another thread may disconnect and
+        # even reconnect in the meantime.
+        buffer = self._buffer
+        if buffer is None:
+            raise ConnectionClosedError(CLIENT_CLOSED_CONNECTION_ERROR)
+        pos = buffer.get_pos()
         try:
             result = self._read_response(
-                disable_decoding=disable_decoding, push_request=push_request
+                buffer, disable_decoding=disable_decoding, push_request=push_request
             )
         except BaseException:
-            if self._buffer:
-                self._buffer.rewind(pos)
+            buffer.rewind(pos)
             raise
         else:
-            self._buffer.purge()
+            # Don't return a response that was completed after a disconnect. A
+            # PubSub would go on and reconnect a connection it has given up.
+            if buffer.closed:
+                raise ConnectionClosedError(CLIENT_CLOSED_CONNECTION_ERROR)
+            buffer.purge()
             return result
 
-    def _read_response(self, disable_decoding=False, push_request=False):
-        raw = self._buffer.readline()
+    def _read_response(self, buffer, disable_decoding=False, push_request=False):
+        raw = buffer.readline()
         if not raw:
             raise ConnectionError(SERVER_CLOSED_CONNECTION_ERROR)
 
@@ -46,7 +59,7 @@ class _RESP3Parser(_RESPBase):
         # server returned an error
         if byte in (b"-", b"!"):
             if byte == b"!":
-                response = self._buffer.read(int(response))
+                response = buffer.read(int(response))
             response = response.decode("utf-8", errors="replace")
             error = self.parse_error(response)
             # if the error is a ConnectionError, raise immediately so the user
@@ -75,14 +88,14 @@ class _RESP3Parser(_RESPBase):
             return response == b"t"
         # bulk response
         elif byte == b"$":
-            response = self._buffer.read(int(response))
+            response = buffer.read(int(response))
         # verbatim string response
         elif byte == b"=":
-            response = self._buffer.read(int(response))[4:]
+            response = buffer.read(int(response))[4:]
         # array response
         elif byte == b"*":
             response = [
-                self._read_response(disable_decoding=disable_decoding)
+                self._read_response(buffer, disable_decoding=disable_decoding)
                 for _ in range(int(response))
             ]
         # set response
@@ -90,7 +103,7 @@ class _RESP3Parser(_RESPBase):
             # valkey can return unhashable types (like dict) in a set,
             # so we return sets as lists
             response = [
-                self._read_response(disable_decoding=disable_decoding)
+                self._read_response(buffer, disable_decoding=disable_decoding)
                 for _ in range(int(response))
             ]
         # map response
@@ -100,21 +113,21 @@ class _RESP3Parser(_RESPBase):
             # became defined to be left-right in version 3.8
             resp_dict = {}
             for _ in range(int(response)):
-                key = self._read_response(disable_decoding=disable_decoding)
+                key = self._read_response(buffer, disable_decoding=disable_decoding)
                 resp_dict[key] = self._read_response(
-                    disable_decoding=disable_decoding, push_request=push_request
+                    buffer, disable_decoding=disable_decoding, push_request=push_request
                 )
             response = resp_dict
         # push response
         elif byte == b">":
             response = [
                 self._read_response(
-                    disable_decoding=disable_decoding, push_request=push_request
+                    buffer, disable_decoding=disable_decoding, push_request=push_request
                 )
                 for _ in range(int(response))
             ]
             response = self.handle_push_response(
-                response, disable_decoding, push_request
+                buffer, response, disable_decoding, push_request
             )
         else:
             raise InvalidResponse(f"Protocol Error: {raw!r}")
@@ -123,14 +136,14 @@ class _RESP3Parser(_RESPBase):
             response = self.encoder.decode(response)
         return response
 
-    def handle_push_response(self, response, disable_decoding, push_request):
+    def handle_push_response(self, buffer, response, disable_decoding, push_request):
         if response[0] in _INVALIDATION_MESSAGE:
             res = self.invalidation_push_handler_func(response)
         else:
             res = self.pubsub_push_handler_func(response)
         if not push_request:
             return self._read_response(
-                disable_decoding=disable_decoding, push_request=push_request
+                buffer, disable_decoding=disable_decoding, push_request=push_request
             )
         else:
             return res

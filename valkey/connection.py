@@ -33,12 +33,14 @@ from ._cache import (
     _LocalCache,
 )
 from ._parsers import Encoder, _LibvalkeyParser, _RESP2Parser, _RESP3Parser
+from ._parsers.socket import CLIENT_CLOSED_CONNECTION_ERROR
 from .backoff import NoBackoff
 from .credentials import CredentialProvider, UsernamePasswordCredentialProvider
 from .exceptions import (
     AuthenticationError,
     AuthenticationWrongNumberOfArgsError,
     ChildDeadlockedError,
+    ConnectionClosedError,
     ConnectionError,
     DataError,
     ResponseError,
@@ -342,8 +344,10 @@ class AbstractConnection:
             else:
                 # Use the passed function valkey_connect_func
                 self.valkey_connect_func(self)
-        except ValkeyError:
-            # clean up after any error in on_connect
+        except BaseException:
+            # Clean up after any error in on_connect. It can come from user code,
+            # for example a credential provider. Without this the next command
+            # would use the connection as it is, maybe not authenticated.
             self.disconnect()
             raise
 
@@ -516,15 +520,18 @@ class AbstractConnection:
         """Send an already packed command to the Valkey server"""
         if not self._sock:
             self.connect()
-        assert self._sock is not None
         # guard against health check recursion
         if check_health:
             self.check_health()
+        # another thread can disconnect at any time
+        sock = self._sock
         try:
             if isinstance(command, str):
                 command = [command]
             for item in command:
-                self._sock.sendall(item)
+                if sock is None or self._sock is not sock:
+                    raise ConnectionClosedError(CLIENT_CLOSED_CONNECTION_ERROR)
+                sock.sendall(item)
         except socket.timeout:
             self.disconnect()
             raise TimeoutError("Timeout writing to socket")
@@ -536,6 +543,13 @@ class AbstractConnection:
                 errno = e.args[0]
                 errmsg = e.args[1]
             raise ConnectionError(f"Error {errno} while writing to socket. {errmsg}.")
+        except AttributeError as e:
+            # SSLSocket.sendall() can raise this if another thread closes the socket
+            closed = self._sock is not sock
+            self.disconnect()
+            if closed:
+                raise ConnectionClosedError(CLIENT_CLOSED_CONNECTION_ERROR) from e
+            raise
         except BaseException:
             # BaseExceptions can be raised when a socket send operation is not
             # finished, e.g. due to a timeout.  Ideally, a caller could then re-try
@@ -1265,15 +1279,18 @@ class ConnectionPool:
         self._checkpid()
         with self._lock:
             connections = [*self._available_connections, *self._in_use_connections]
-            for connection in connections:
-                connection.delete_command_from_cache(command)
+        # This waits for the cache lock, so it must not hold the pool lock. See
+        # _LocalCache.flush().
+        for connection in connections:
+            connection.delete_command_from_cache(command)
 
     def invalidate_key_from_cache(self, key: str):
         self._checkpid()
         with self._lock:
             connections = [*self._available_connections, *self._in_use_connections]
-            for connection in connections:
-                connection.invalidate_key_from_cache(key)
+        # see delete_command_from_cache()
+        for connection in connections:
+            connection.invalidate_key_from_cache(key)
 
 
 class BlockingConnectionPool(ConnectionPool):

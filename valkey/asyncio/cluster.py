@@ -63,6 +63,7 @@ from valkey.exceptions import (
     ClusterCrossSlotError,
     ClusterDownError,
     ClusterError,
+    ConnectionClosedError,
     ConnectionError,
     DataError,
     MasterDownError,
@@ -827,7 +828,7 @@ class ValkeyCluster(AbstractValkey, AbstractValkeyCluster, AsyncValkeyClusterCom
                     moved = False
 
                 return await target_node.execute_command(*args, **kwargs)
-            except (BusyLoadingError, MaxConnectionsError):
+            except (BusyLoadingError, ConnectionClosedError, MaxConnectionsError):
                 raise
             except (ConnectionError, TimeoutError):
                 # Connection retries are being handled in the node's
@@ -1104,23 +1105,22 @@ class ClusterNode:
         connection = self.acquire_connection()
         keys = kwargs.pop("keys", None)
 
-        response_from_cache = await connection._get_from_local_cache(args)
-        if response_from_cache is not None:
-            self._free.append(connection)
-            return response_from_cache
-        else:
+        try:
+            response_from_cache = await connection._get_from_local_cache(args)
+            if response_from_cache is not None:
+                return response_from_cache
+
             # Execute command
             await connection.send_packed_command(connection.pack_command(*args), False)
 
             # Read response
-            try:
-                response = await self.parse_response(connection, args[0], **kwargs)
-                if keys:
-                    connection._add_to_local_cache(args, response, keys)
-                return response
-            finally:
-                # Release connection
-                self._free.append(connection)
+            response = await self.parse_response(connection, args[0], **kwargs)
+            if keys:
+                connection._add_to_local_cache(args, response, keys)
+            return response
+        finally:
+            # Release connection
+            self._free.append(connection)
 
     async def execute_pipeline(self, commands: List["PipelineCommand"]) -> bool:
         # Acquire connection

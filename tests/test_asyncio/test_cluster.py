@@ -28,6 +28,7 @@ from valkey.crc import VALKEY_CLUSTER_HASH_SLOTS, key_slot
 from valkey.exceptions import (
     AskError,
     ClusterDownError,
+    ConnectionClosedError,
     ConnectionError,
     DataError,
     MaxConnectionsError,
@@ -3103,6 +3104,34 @@ class TestClusterPipeline:
             pipe.command_count()
             result = await pipe.execute(raise_on_error=False)
             assert result[0] == cmd_count
+
+
+@pytest.mark.onlycluster
+class TestDisconnectBeforeSending:
+    """
+    Another task can close the connection just before a command is sent. Resetting
+    the cluster client would interrupt the commands of other tasks.
+    """
+
+    @pytest.fixture
+    def reset(self, r):
+        sending = mock.patch.object(
+            Connection, "_send_packed_command", side_effect=ConnectionClosedError
+        )
+        with mock.patch.object(r, "_reset_for_reinitialize") as reset, sending:
+            yield reset
+
+    async def test_command(self, r, reset):
+        startup_nodes = dict(r.nodes_manager.startup_nodes)
+        with pytest.raises(ConnectionClosedError):
+            await r.incr("foo")
+        reset.assert_not_called()
+        assert r.nodes_manager.startup_nodes == startup_nodes
+
+    async def test_pipeline(self, r, reset):
+        with pytest.raises(ConnectionClosedError):
+            await r.pipeline().incr("foo").execute()
+        reset.assert_not_called()
 
 
 @pytest.mark.ssl

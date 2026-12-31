@@ -12,6 +12,7 @@ from ..exceptions import (
     AuthenticationError,
     AuthenticationWrongNumberOfArgsError,
     BusyLoadingError,
+    ConnectionClosedError,
     ConnectionError,
     ExecAbortError,
     ModuleError,
@@ -25,7 +26,11 @@ from ..exceptions import (
 )
 from ..typing import EncodableT
 from .encoders import Encoder
-from .socket import SERVER_CLOSED_CONNECTION_ERROR, SocketBuffer
+from .socket import (
+    CLIENT_CLOSED_CONNECTION_ERROR,
+    SERVER_CLOSED_CONNECTION_ERROR,
+    SocketBuffer,
+)
 
 MODULE_LOAD_ERROR = "Error loading the extension. Please check the server logs."
 MODULE_LOAD_ERROR_9_2 = (
@@ -117,22 +122,30 @@ class _RESPBase(BaseParser):
 
     def on_connect(self, connection):
         "Called when the socket connects"
-        self._sock = connection._sock
+        # another thread may disconnect the connection and reset its _sock
+        sock = connection._sock
+        if sock is None:
+            raise ConnectionClosedError(CLIENT_CLOSED_CONNECTION_ERROR)
+        self._sock = sock
         self._buffer = SocketBuffer(
-            self._sock, self.socket_read_size, connection.socket_timeout
+            sock, self.socket_read_size, connection.socket_timeout
         )
         self.encoder = connection.encoder
 
     def on_disconnect(self):
         "Called when the socket disconnects"
+        # keep the encoder, another thread may still be parsing a response
         self._sock = None
-        if self._buffer is not None:
-            self._buffer.close()
+        buffer = self._buffer
+        if buffer is not None:
+            buffer.close()
             self._buffer = None
-        self.encoder = None
 
     def can_read(self, timeout):
-        return self._buffer and self._buffer.can_read(timeout)
+        buffer = self._buffer
+        if buffer is None:
+            raise ConnectionClosedError(CLIENT_CLOSED_CONNECTION_ERROR)
+        return buffer.can_read(timeout)
 
 
 class AsyncBaseParser(BaseParser):

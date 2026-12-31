@@ -2,7 +2,7 @@ import socket
 from time import sleep
 from typing import TYPE_CHECKING, Any, Callable, Iterable, Tuple, Type, TypeVar
 
-from valkey.exceptions import ConnectionError, TimeoutError
+from valkey.exceptions import ConnectionClosedError, ConnectionError, TimeoutError
 
 T = TypeVar("T")
 
@@ -60,6 +60,8 @@ class Retry:
         while True:
             try:
                 return do()
+            except ConnectionClosedError:
+                raise
             except self._supported_errors as error:
                 failures += 1
                 fail(error)

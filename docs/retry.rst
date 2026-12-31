@@ -30,6 +30,15 @@ As you can see from the example above, Valkey client supports 3 parameters to co
 * ``retry_on_error``: list of :ref:`exceptions-label` to retry on
 * ``retry_on_timeout``: if ``True``, retry on :class:`~.TimeoutError` only
 
+:class:`~.ConnectionClosedError` is not retried, even if ``retry_on_error`` contains
+:class:`~.ConnectionError`. It means that the connection was closed on the client side, for
+example by ``ConnectionPool.disconnect()`` in another thread, or by another thread that got an
+error on the same connection. This also applies to ``cluster_error_retry_attempts`` in
+Valkey Cluster.
+
+The asyncio client raises it only before sending anything on that connection, so there
+``retry_on_error`` does retry it. The asyncio cluster client doesn't.
+
 If either ``retry_on_error`` or ``retry_on_timeout`` are passed and no ``retry`` is given,
 by default it uses a ``Retry(NoBackoff(), 1)`` (meaning 1 retry right after the first failure).
 

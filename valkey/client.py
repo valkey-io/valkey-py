@@ -581,8 +581,8 @@ class Valkey(ValkeyModuleCommands, CoreCommands, SentinelCommands):
         keys = options.pop("keys", None)
         pool = self.connection_pool
         conn = self.connection or pool.get_connection(command_name, **options)
-        response_from_cache = conn._get_from_local_cache(args)
         try:
+            response_from_cache = conn._get_from_local_cache(args)
             if response_from_cache is not None:
                 return response_from_cache
             else:
@@ -765,11 +765,9 @@ class PubSub:
             pass
 
     def reset(self) -> None:
-        if self.connection:
-            self.connection.disconnect()
-            self.connection.deregister_connect_callback(self.on_connect)
-            self.connection_pool.release(self.connection)
-            self.connection = None
+        # Another thread may still be listening. Forget the subscriptions and the
+        # connection first, so that it does not connect and subscribe again.
+        self.subscribed_event.clear()
         self.health_check_response_counter = 0
         self.channels = {}
         self.pending_unsubscribe_channels = set()
@@ -777,7 +775,19 @@ class PubSub:
         self.pending_unsubscribe_shard_channels = set()
         self.patterns = {}
         self.pending_unsubscribe_patterns = set()
-        self.subscribed_event.clear()
+        conn = self.connection
+        try:
+            self.connection = None
+            if conn:
+                conn.disconnect()
+                conn.deregister_connect_callback(self.on_connect)
+        except BaseException:
+            # interrupted, e.g. by Ctrl+C: let the next reset() finish
+            self.connection = conn
+            raise
+        # not in the try block, a connection must not be released twice
+        if conn:
+            self.connection_pool.release(conn)
 
     def close(self) -> None:
         self.reset()
@@ -859,9 +869,13 @@ class PubSub:
         of the specified error types. Otherwise, try to
         reconnect
         """
+        if self.connection is not conn:
+            # released by reset() in another thread
+            raise error
         conn.disconnect()
         if (
-            conn.retry_on_error is None
+            self.connection is not conn
+            or conn.retry_on_error is None
             or isinstance(error, tuple(conn.retry_on_error)) is False
         ):
             raise error
@@ -875,8 +889,15 @@ class PubSub:
         called by the # connection to resubscribe us to any channels and
         patterns we were previously listening to
         """
+
+        def execute():
+            # reset() can release the connection while we wait to retry
+            if self.connection is not conn:
+                raise ConnectionError("PubSub was closed")
+            return command(*args, **kwargs)
+
         return conn.retry.call_with_retry(
-            lambda: command(*args, **kwargs),
+            execute,
             lambda error: self._disconnect_raise_connect(conn, error),
         )
 

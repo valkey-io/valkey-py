@@ -31,6 +31,7 @@ from valkey.crc import key_slot
 from valkey.exceptions import (
     AskError,
     ClusterDownError,
+    ConnectionClosedError,
     ConnectionError,
     DataError,
     MovedError,
@@ -41,11 +42,12 @@ from valkey.exceptions import (
     ValkeyError,
 )
 from valkey.retry import Retry
-from valkey.utils import str_if_bytes
+from valkey.utils import LIBVALKEY_AVAILABLE, str_if_bytes
 
 from .conftest import (
     _get_client,
     assert_resp_response,
+    disconnect_after_sending,
     is_resp2_connection,
     skip_if_server_version_lt,
     skip_if_version_is_one_of,
@@ -3516,3 +3518,64 @@ class TestClusterMonitor:
         r.flushall()
         assert r.get("x") is None
         assert r.get("y") is None
+
+
+@pytest.mark.skipif(LIBVALKEY_AVAILABLE, reason="PythonParser only")
+@pytest.mark.onlycluster
+class TestClusterDisconnectIsNotRetried:
+    """
+    A connection can be closed by disconnect_connection_pools() in another
+    thread. The async client reports this differently.
+    """
+
+    def test_command(self, r):
+        with patch.object(r.nodes_manager, "initialize") as initialize:
+            with disconnect_after_sending(b"RPUSH") as sent:
+                with pytest.raises(ConnectionClosedError):
+                    r.rpush("list", 1)
+        assert len(sent) == 1
+        initialize.assert_not_called()
+
+    def test_pipeline(self, r):
+        with disconnect_after_sending(b"RPUSH") as sent:
+            with pytest.raises(ConnectionClosedError):
+                r.pipeline().rpush("list", 1).execute()
+        assert len(sent) == 1
+
+    def test_pipeline_without_raising(self, r):
+        with disconnect_after_sending(b"RPUSH") as sent:
+            result = r.pipeline().rpush("list", 1).execute(raise_on_error=False)
+        assert [type(e) for e in result] == [ConnectionClosedError]
+        assert len(sent) == 1
+
+    def test_pipeline_when_getting_connection_fails(self, r):
+        with patch.object(r.nodes_manager, "initialize"):
+            with patch(
+                "valkey.cluster.get_connection", side_effect=ConnectionClosedError
+            ) as get_connection:
+                with pytest.raises(ConnectionClosedError):
+                    r.pipeline().rpush("list", 1).execute()
+        assert get_connection.call_count == 1
+
+    def test_pipeline_when_another_node_fails(self, r):
+        # The error of the other node comes first, and is normally retried
+        nodes = [r.get_node_from_key(key) for key in ("{a}", "{b}")]
+        assert nodes[0] != nodes[1]
+        send_packed_command = Connection.send_packed_command
+        sent = []
+
+        def send(self, command, check_health=True):
+            if b"RPUSH" in b"".join(command):
+                if self.port == nodes[0].port:
+                    self.disconnect()
+                    raise ConnectionError("connection lost")
+                sent.append(self.port)
+                send_packed_command(self, command, check_health)
+                self.disconnect()
+            else:
+                send_packed_command(self, command, check_health)
+
+        with patch.object(Connection, "send_packed_command", send):
+            with pytest.raises(ConnectionError, match="connection lost"):
+                r.pipeline().rpush("{a}", 1).rpush("{b}", 1).execute()
+        assert sent == [nodes[1].port]

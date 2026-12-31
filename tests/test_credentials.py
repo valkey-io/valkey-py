@@ -9,12 +9,22 @@ import valkey
 from tests.conftest import _get_client
 from valkey import AuthenticationError, DataError, ResponseError
 from valkey.credentials import CredentialProvider, UsernamePasswordCredentialProvider
+from valkey.exceptions import NoPermissionError
 from valkey.utils import str_if_bytes
 
 
 class NoPassCredProvider(CredentialProvider):
     def get_credentials(self) -> Union[Tuple[str], Tuple[str, str]]:
         return "username", ""
+
+
+class FailingCredProvider(UsernamePasswordCredentialProvider):
+    fail = False
+
+    def get_credentials(self) -> Union[Tuple[str], Tuple[str, str]]:
+        if self.fail:
+            raise RuntimeError("no token")
+        return super().get_credentials()
 
 
 class RandomAuthCredProvider(CredentialProvider):
@@ -162,6 +172,29 @@ class TestCredentialsProvider:
         )
 
         assert r2.ping() is True
+
+    @pytest.mark.onlynoncluster
+    @pytest.mark.parametrize("protocol", [2, 3])
+    def test_authenticated_after_credential_provider_error(self, r, request, protocol):
+        username, password = "username", "password"
+        init_acl_user(r, request, username, password)
+        provider = FailingCredProvider(username, password)
+        r2 = _get_client(
+            valkey.Valkey,
+            request,
+            flushdb=False,
+            protocol=protocol,
+            credential_provider=provider,
+        )
+        r2.connection_pool.disconnect()
+        provider.fail = True
+        with pytest.raises(RuntimeError):
+            r2.ping()
+        provider.fail = False
+        assert r2.ping() is True
+        # the default user is allowed to do this
+        with pytest.raises(NoPermissionError):
+            r2.echo("foo")
 
     def test_credential_provider_no_password_success(self, r, request):
         init_acl_user(r, request, "username", "")

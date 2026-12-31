@@ -8,7 +8,7 @@ import pytest
 
 import valkey
 from valkey import ConnectionPool, Valkey
-from valkey._parsers import _LibvalkeyParser, _RESP2Parser, _RESP3Parser
+from valkey._parsers import Encoder, _LibvalkeyParser, _RESP2Parser, _RESP3Parser
 from valkey.backoff import NoBackoff
 from valkey.connection import (
     Connection,
@@ -16,7 +16,12 @@ from valkey.connection import (
     UnixDomainSocketConnection,
     parse_url,
 )
-from valkey.exceptions import ConnectionError, InvalidResponse, TimeoutError
+from valkey.exceptions import (
+    ConnectionClosedError,
+    ConnectionError,
+    InvalidResponse,
+    TimeoutError,
+)
 from valkey.retry import Retry
 from valkey.utils import LIBVALKEY_AVAILABLE
 
@@ -374,3 +379,201 @@ class TestConnectionTimeoutValidation:
     def test_none_and_positive_still_accepted(self):
         assert Connection(socket_timeout=None).socket_timeout is None
         assert Connection(socket_timeout=5).socket_timeout == 5
+
+
+@pytest.mark.onlynoncluster
+class TestDisconnectWhileSending:
+    """ConnectionPool.disconnect() can close a connection that is being used"""
+
+    def test_disconnect_before_send(self):
+        connection = Connection()
+        connection._sock = mock.Mock()
+        with mock.patch.object(connection, "check_health", connection.disconnect):
+            with pytest.raises(ConnectionClosedError):
+                connection.send_command("PING")
+
+    @pytest.mark.parametrize("reconnect", [False, True])
+    def test_disconnect_during_send(self, reconnect):
+        connection = Connection()
+        connection._sock = sock = mock.Mock()
+
+        def sendall(item):
+            connection.disconnect()
+            if reconnect:
+                connection._sock = mock.Mock()
+
+        sock.sendall.side_effect = sendall
+        with pytest.raises(ConnectionClosedError):
+            connection.send_packed_command([b"first", b"second"], check_health=False)
+        sock.sendall.assert_called_once_with(b"first")
+
+    @pytest.mark.parametrize(
+        "disconnect, expected", [(True, ConnectionClosedError), (False, AttributeError)]
+    )
+    def test_attribute_error_during_send(self, disconnect, expected):
+        connection = Connection()
+        connection._sock = mock.Mock()
+
+        def sendall(item):
+            if disconnect:
+                connection.disconnect()
+            # what an SSL socket does if another thread closes it
+            raise AttributeError("'NoneType' object has no attribute 'write'")
+
+        connection._sock.sendall.side_effect = sendall
+        with pytest.raises(expected):
+            connection.send_command("PING", check_health=False)
+        assert connection._sock is None
+
+
+@pytest.mark.onlynoncluster
+@pytest.mark.parametrize("parser_class", [_RESP2Parser, _RESP3Parser])
+class TestDisconnectWhileReading:
+    """
+    ConnectionPool.disconnect() can close a connection that another thread is
+    reading from. The async client does not use these parsers.
+    """
+
+    class Socket:
+        """Calls `on_last_chunk` before returning the last chunk"""
+
+        def __init__(self, chunks, on_last_chunk=None):
+            self.chunks = list(chunks)
+            self.on_last_chunk = on_last_chunk
+
+        def recv(self, _):
+            chunk = self.chunks.pop(0)
+            if not self.chunks and self.on_last_chunk:
+                self.on_last_chunk()
+            if isinstance(chunk, Exception):
+                raise chunk
+            return chunk
+
+    class Encoder(Encoder):
+        """Calls `on_decode` once, while the response is being parsed"""
+
+        def __init__(self, on_decode=None):
+            super().__init__("utf-8", "strict", True)
+            self.on_decode = on_decode
+
+        def decode(self, value, force=False):
+            on_decode, self.on_decode = self.on_decode, None
+            if on_decode:
+                on_decode()
+            return super().decode(value, force)
+
+    def connect(self, parser, sock, on_decode=None):
+        parser.on_connect(
+            types.SimpleNamespace(
+                _sock=sock, socket_timeout=None, encoder=self.Encoder(on_decode)
+            )
+        )
+
+    @pytest.mark.parametrize(
+        "chunks",
+        [
+            [b"*2\r\n$3\r\nfoo\r\n:1\r\n"],
+            [b"*2\r\n$3", b"\r\nfoo\r\n:1\r\n"],
+            [b"*2\r\n$3\r\nf", b"oo\r\n:1\r\n"],
+            [b"*2\r\n$3\r\nfoo\r\n", b":1\r\n"],
+            [b"*2\r\n$3\r\nfoo\r\n", b""],
+            [b"*2\r\n$3\r\nfoo\r\n", OSError(errno.EBADF, "Bad file descriptor")],
+            [b"*2\r\n$3\r\nfoo\r\n", socket.timeout("timed out")],
+            [b"*2\r\n$3\r\nfoo\r\n", BlockingIOError(errno.EWOULDBLOCK, "block")],
+            [b"*2\r\n$3\r\nfoo\r\n", ValueError("Read on closed SSL socket.")],
+            [b"*2\r\n$3\r\nfoo\r\n", AttributeError("'NoneType' ... 'read'")],
+        ],
+    )
+    def test_disconnect_during_recv(self, parser_class, chunks):
+        # the received data cannot be trusted, it may be encrypted
+        parser = parser_class(65536)
+        self.connect(parser, self.Socket(chunks, parser.on_disconnect))
+        with pytest.raises(ConnectionClosedError):
+            parser.read_response()
+
+    @pytest.mark.parametrize(
+        "chunk",
+        [
+            b":1\r\n",
+            OSError(errno.EBADF, "closed"),
+            socket.timeout("timed out"),
+            BlockingIOError(errno.EWOULDBLOCK, "would block"),
+        ],
+    )
+    def test_disconnect_during_can_read(self, parser_class, chunk):
+        # Returning False would hide the disconnect. An OSError would make
+        # Connection.can_read() disconnect once more, when the connection may
+        # already be in use elsewhere.
+        parser = parser_class(65536)
+        sock = self.Socket([chunk], parser.on_disconnect)
+        sock.settimeout = mock.Mock(side_effect=[None, OSError(errno.EBADF, "closed")])
+        self.connect(parser, sock)
+        with pytest.raises(ConnectionClosedError):
+            parser.can_read(timeout=1)
+
+    def test_can_read_buffered_data_after_disconnect(self, parser_class):
+        parser = parser_class(65536)
+        self.connect(parser, self.Socket([b":1\r\n:2\r\n"]))
+        assert parser.read_response() == 1
+        buffer = parser._buffer
+        assert buffer.can_read(timeout=0)
+        parser.on_disconnect()
+        with pytest.raises(ConnectionClosedError):
+            buffer.can_read(timeout=0)
+
+    def test_disconnect_before_can_read(self, parser_class):
+        parser = parser_class(65536)
+        sock = self.Socket([])
+        self.connect(parser, sock)
+
+        def settimeout(_):
+            parser.on_disconnect()
+            raise OSError(errno.EBADF, "closed")
+
+        sock.settimeout = settimeout
+        with pytest.raises(ConnectionClosedError):
+            parser.can_read(timeout=1)
+
+    def test_disconnect_after_recv(self, parser_class):
+        parser = parser_class(65536)
+        sock = self.Socket([b"*3\r\n$3\r\nfoo\r\n$3\r\nbar\r\n:1\r\n"])
+        self.connect(parser, sock, on_decode=parser.on_disconnect)
+        with pytest.raises(ConnectionClosedError):
+            parser.read_response()
+
+    @pytest.mark.parametrize(
+        "response",
+        [
+            b"*3\r\n$3\r\nfoo\r\n:1\r\n:2\r\n",
+            # RESP3 reads the response that follows a push message
+            b">2\r\n$3\r\nfoo\r\n:1\r\n:2\r\n",
+        ],
+    )
+    def test_reconnect_after_recv(self, parser_class, response):
+        if response.startswith(b">") and parser_class is not _RESP3Parser:
+            pytest.skip("RESP3 only")
+        parser = parser_class(65536)
+
+        def reconnect():
+            parser.on_disconnect()
+            self.connect(parser, self.Socket([b":3\r\n"]))
+
+        self.connect(parser, self.Socket([response]), on_decode=reconnect)
+        with pytest.raises(ConnectionClosedError):
+            parser.read_response()
+        # nothing was taken from the new connection
+        assert parser.read_response() == 3
+
+    def test_read_when_disconnected(self, parser_class):
+        parser = parser_class(65536)
+        self.connect(parser, self.Socket([b":1\r\n"]))
+        parser.on_disconnect()
+        with pytest.raises(ConnectionClosedError):
+            parser.read_response()
+        # returning False would hide the disconnect
+        with pytest.raises(ConnectionClosedError):
+            parser.can_read(timeout=0)
+
+    def test_disconnect_before_parser_connects(self, parser_class):
+        with pytest.raises(ConnectionClosedError):
+            self.connect(parser_class(65536), None)

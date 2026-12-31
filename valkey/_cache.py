@@ -1,6 +1,9 @@
 import copy
+import os
 import random
+import threading
 import time
+import weakref
 from abc import ABC, abstractmethod
 from collections import OrderedDict, defaultdict
 from enum import Enum
@@ -196,9 +199,26 @@ class AbstractCache(ABC):
         pass
 
 
+# All instances of _LocalCache, to reset them in a forked child
+_local_caches: "weakref.WeakSet[_LocalCache]" = weakref.WeakSet()
+
+
+def _reset_local_caches() -> None:
+    for cache in _local_caches:
+        cache._reset()
+
+
+# Not available on Windows, which has no fork()
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_reset_local_caches)
+
+
 class _LocalCache(AbstractCache):
     """
     A caching mechanism for storing valkey commands and their responses.
+
+    An instance can be shared between threads. After a fork, the child starts
+    with an empty cache.
 
     Args:
         max_size (int): The maximum number of commands to be stored in the cache.
@@ -227,9 +247,27 @@ class _LocalCache(AbstractCache):
         self.max_size = max_size
         self.ttl = ttl
         self.eviction_policy = eviction_policy
+        self._reset()
+        _local_caches.add(self)
+
+    def _reset(self) -> None:
+        # Also called in a forked child: the inherited lock may be held by a thread
+        # that does not exist there, and the entries may be half-updated.
+        #
+        # Reentrant because some operations use delete_command().
+        self._lock = threading.RLock()
+        self._flush_pending = False
         self.cache: OrderedDict[str | Sequence[str], dict[str, Any]] = OrderedDict()
         self.key_commands_map: defaultdict[KeyT, set] = defaultdict(set)
         self.commands_ttl_list: list[str | Sequence[str]] = []
+
+    def _flush_if_pending(self) -> None:
+        """Finish a flush() that could not get the lock. Call it after locking."""
+        if self._flush_pending:
+            self._flush_pending = False
+            self.cache.clear()
+            self.key_commands_map.clear()
+            self.commands_ttl_list = []
 
     def set(
         self,
@@ -245,16 +283,18 @@ class _LocalCache(AbstractCache):
             response (ResponseT): The response associated with the command.
             keys_in_command (List[KeyT]): The list of keys used in the command.
         """
-        if len(self.cache) >= self.max_size:
-            self._evict()
-        self.cache[command] = {
-            _RESPONSE: response,
-            _KEYS: keys_in_command,
-            _CTIME: time.monotonic(),
-            _ACCESS_COUNT: 0,  # Used only for LFU
-        }
-        self._update_key_commands_map(keys_in_command, command)
-        self.commands_ttl_list.append(command)
+        with self._lock:
+            self._flush_if_pending()
+            if len(self.cache) >= self.max_size:
+                self._evict()
+            self.cache[command] = {
+                _RESPONSE: response,
+                _KEYS: keys_in_command,
+                _CTIME: time.monotonic(),
+                _ACCESS_COUNT: 0,  # Used only for LFU
+            }
+            self._update_key_commands_map(keys_in_command, command)
+            self.commands_ttl_list.append(command)
 
     def get(self, command: Union[str, Sequence[str]]) -> ResponseT | None:
         """
@@ -267,14 +307,17 @@ class _LocalCache(AbstractCache):
             ResponseT: The response associated with the command, or None if the
                 command is not in the cache.
         """
-        if command not in self.cache:
-            return None
+        with self._lock:
+            self._flush_if_pending()
+            if command not in self.cache:
+                return None
 
-        if self._is_expired(command):
-            self.delete_command(command)
-            return None
-        self._update_access(command)
-        return copy.deepcopy(self.cache[command]["response"])
+            if self._is_expired(command):
+                self.delete_command(command)
+                return None
+            self._update_access(command)
+            response = self.cache[command]["response"]
+        return copy.deepcopy(response)
 
     def delete_command(self, command: Union[str, Sequence[str]]):
         """
@@ -283,14 +326,16 @@ class _LocalCache(AbstractCache):
         Args:
             command (Union[str, Sequence[str]]): The valkey command to be deleted.
         """
-        if command in self.cache:
-            keys_in_command = self.cache[command].get("keys")
-            self._del_key_commands_map(
-                keys_in_command,  # type: ignore[arg-type]
-                command,
-            )
-            self.commands_ttl_list.remove(command)
-            del self.cache[command]
+        with self._lock:
+            self._flush_if_pending()
+            if command in self.cache:
+                keys_in_command = self.cache[command].get("keys")
+                self._del_key_commands_map(
+                    keys_in_command,  # type: ignore[arg-type]
+                    command,
+                )
+                self.commands_ttl_list.remove(command)
+                del self.cache[command]
 
     def delete_commands(self, commands: List[Union[str, Sequence[str]]]):
         """
@@ -300,14 +345,27 @@ class _LocalCache(AbstractCache):
             commands (List[Union[str, Sequence[str]]]): The list of commands to be
             deleted.
         """
-        for command in commands:
-            self.delete_command(command)
+        with self._lock:
+            self._flush_if_pending()
+            for command in commands:
+                self.delete_command(command)
 
     def flush(self):
         """Clear the entire cache, removing all valkey commands and metadata."""
-        self.cache.clear()
-        self.key_commands_map.clear()
-        self.commands_ttl_list = []
+        # Don't wait for the lock. Connection.disconnect() calls this, and the pool
+        # may hold its own lock then. The thread that holds the cache lock may be
+        # waiting for that one: garbage collection can run PubSub.__del__, which
+        # releases a connection, at any time.
+        self._flush_pending = True
+        # Garbage collection can also run this in the middle of an operation of the
+        # same thread. Let the next operation flush, or this one could fail.
+        if self._lock._is_owned():  # type: ignore[attr-defined]
+            return
+        if self._lock.acquire(blocking=False):
+            try:
+                self._flush_if_pending()
+            finally:
+                self._lock.release()
 
     def _is_expired(self, command: Union[str, Sequence[str]]) -> bool:
         """
@@ -388,8 +446,10 @@ class _LocalCache(AbstractCache):
         Args:
             key (KeyT): The key to be invalidated.
         """
-        if key not in self.key_commands_map:
-            return
-        commands = list(self.key_commands_map[key])
-        for command in commands:
-            self.delete_command(command)
+        with self._lock:
+            self._flush_if_pending()
+            if key not in self.key_commands_map:
+                return
+            commands = list(self.key_commands_map[key])
+            for command in commands:
+                self.delete_command(command)

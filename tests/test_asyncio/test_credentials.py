@@ -9,6 +9,7 @@ import pytest_asyncio
 import valkey
 from valkey import AuthenticationError, DataError, ResponseError
 from valkey.credentials import CredentialProvider, UsernamePasswordCredentialProvider
+from valkey.exceptions import NoPermissionError
 from valkey.utils import str_if_bytes
 
 
@@ -51,6 +52,15 @@ async def r_required_pass_teardown(r: valkey.Valkey):
 class NoPassCredProvider(CredentialProvider):
     def get_credentials(self) -> Union[Tuple[str], Tuple[str, str]]:
         return "username", ""
+
+
+class FailingCredProvider(UsernamePasswordCredentialProvider):
+    fail = False
+
+    def get_credentials(self) -> Union[Tuple[str], Tuple[str, str]]:
+        if self.fail:
+            raise RuntimeError("no token")
+        return super().get_credentials()
 
 
 class AsyncRandomAuthCredProvider(CredentialProvider):
@@ -190,6 +200,30 @@ class TestCredentialsProvider:
         r2 = await create_valkey(flushdb=False, credential_provider=creds_provider)
 
         assert await r2.ping() is True
+
+    @pytest.mark.onlynoncluster
+    @pytest.mark.parametrize("protocol", [2, 3])
+    async def test_authenticated_after_credential_provider_error(
+        self, r_acl_teardown, create_valkey, protocol
+    ):
+        username, password = "username", "password"
+        r = r_acl_teardown(username)
+        await init_acl_user(r, username, password)
+        provider = FailingCredProvider(username, password)
+        r2 = await create_valkey(
+            flushdb=False,
+            protocol=protocol,
+            credential_provider=provider,
+        )
+        await r2.connection_pool.disconnect()
+        provider.fail = True
+        with pytest.raises(RuntimeError):
+            await r2.ping()
+        provider.fail = False
+        assert await r2.ping() is True
+        # the default user is allowed to do this
+        with pytest.raises(NoPermissionError):
+            await r2.echo("foo")
 
     async def test_async_credential_provider_no_password_success(
         self, r_acl_teardown, create_valkey

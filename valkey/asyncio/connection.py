@@ -40,6 +40,7 @@ from valkey.credentials import CredentialProvider, UsernamePasswordCredentialPro
 from valkey.exceptions import (
     AuthenticationError,
     AuthenticationWrongNumberOfArgsError,
+    ConnectionClosedError,
     ConnectionError,
     DataError,
     ResponseError,
@@ -63,6 +64,7 @@ from .._parsers import (
     _AsyncRESP2Parser,
     _AsyncRESP3Parser,
 )
+from .._parsers.socket import CLIENT_CLOSED_CONNECTION_ERROR
 
 SYM_STAR = b"*"
 SYM_DOLLAR = b"$"
@@ -343,9 +345,11 @@ class AbstractConnection:
                     if inspect.iscoroutinefunction(self.valkey_connect_func)
                     else self.valkey_connect_func(self)
                 )
-        except ValkeyError:
-            # clean up after any error in on_connect
-            await self.disconnect()
+        except BaseException:
+            # Clean up after any error in on_connect. It can come from user code,
+            # for example a credential provider. Without this the next command
+            # would use the connection as it is, maybe not authenticated.
+            await self.disconnect(nowait=True)
             raise
 
         # run any user callbacks. right now the only internal callback
@@ -518,8 +522,12 @@ class AbstractConnection:
             await self.retry.call_with_retry(self._send_ping, self._ping_failed)
 
     async def _send_packed_command(self, command: Iterable[bytes]) -> None:
-        self._writer.writelines(command)
-        await self._writer.drain()
+        writer = self._writer
+        if writer is None:
+            # another task disconnected just before this
+            raise ConnectionClosedError(CLIENT_CLOSED_CONNECTION_ERROR)
+        writer.writelines(command)
+        await writer.drain()
 
     async def send_packed_command(
         self, command: Union[bytes, str, Iterable[bytes]], check_health: bool = True
@@ -539,8 +547,7 @@ class AbstractConnection:
                     self._send_packed_command(command), self.socket_timeout
                 )
             else:
-                self._writer.writelines(command)
-                await self._writer.drain()
+                await self._send_packed_command(command)
         except asyncio.TimeoutError:
             await self.disconnect(nowait=True)
             raise TimeoutError("Timeout writing to socket") from None
@@ -743,6 +750,9 @@ class AbstractConnection:
             or command[0] in self.cache_deny_list
             or command[0] not in self.cache_allow_list
         ):
+            return None
+        if not self.is_connected:
+            # the connection may only be opened when the command is sent
             return None
         while not self._socket_is_empty():
             await self.read_response(push_request=True)
@@ -977,7 +987,12 @@ class UnixDomainSocketConnection(AbstractConnection):
             reader, writer = await asyncio.open_unix_connection(path=self.path)
         self._reader = reader
         self._writer = writer
-        await self.on_connect()
+        try:
+            await self.on_connect()
+        except BaseException:
+            # see connect()
+            await self.disconnect(nowait=True)
+            raise
 
     def _host_error(self) -> str:
         return self.path
