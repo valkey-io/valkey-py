@@ -1246,11 +1246,13 @@ class ConnectionPool:
         self.disconnect()
 
     def set_retry(self, retry: "Retry") -> None:
-        self.connection_kwargs.update({"retry": retry})
-        for conn in self._available_connections:
-            conn.retry = retry
-        for conn in self._in_use_connections:
-            conn.retry = retry
+        self._checkpid()
+        with self._lock:
+            self.connection_kwargs.update({"retry": retry})
+            # iterate over a copy, as release() can be called during the loop
+            # (see reset())
+            for conn in [*self._available_connections, *self._in_use_connections]:
+                conn.retry = retry
 
     def flush_cache(self):
         self._checkpid()
@@ -1337,6 +1339,10 @@ class BlockingConnectionPool(ConnectionPool):
         # disconnect them later.
         self._connections = []
 
+        # protects make_connection() and set_retry(), so that a connection
+        # made during set_retry() doesn't keep the old retry policy.
+        self._lock = threading.RLock()
+
         # this must be the last operation in this method. while reset() is
         # called when holding _fork_lock, other threads in this process
         # can call _checkpid() which compares self.pid and os.getpid() without
@@ -1350,8 +1356,9 @@ class BlockingConnectionPool(ConnectionPool):
 
     def make_connection(self):
         "Make a fresh connection."
-        connection = self.connection_class(**self.connection_kwargs)
-        self._connections.append(connection)
+        with self._lock:
+            connection = self.connection_class(**self.connection_kwargs)
+            self._connections.append(connection)
         return connection
 
     def get_connection(self, command_name, *keys, **options):
@@ -1432,3 +1439,10 @@ class BlockingConnectionPool(ConnectionPool):
         self._checkpid()
         for connection in self._connections:
             connection.disconnect()
+
+    def set_retry(self, retry: "Retry") -> None:
+        self._checkpid()
+        with self._lock:
+            self.connection_kwargs.update({"retry": retry})
+            for connection in self._connections:
+                connection.retry = retry

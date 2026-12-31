@@ -9,6 +9,8 @@ import pytest
 
 import valkey
 from valkey._parsers.url_parser import to_bool
+from valkey.backoff import NoBackoff
+from valkey.retry import Retry
 from valkey.utils import SSL_AVAILABLE
 
 from .conftest import _get_client, skip_if_server_version_lt
@@ -95,6 +97,7 @@ class TestConnectionPool:
             ("flush_cache", ()),
             ("delete_command_from_cache", ("GET",)),
             ("invalidate_key_from_cache", ("foo",)),
+            ("set_retry", (None,)),
         ],
     )
     def test_pubsub_finalized_while_pool_is_locked(self, method, args):
@@ -121,6 +124,7 @@ class TestConnectionPool:
             flush_cache = disconnect
             delete_command_from_cache = disconnect
             invalidate_key_from_cache = disconnect
+            retry = property(None, disconnect)
 
             def deregister_connect_callback(self, callback):
                 pass
@@ -136,6 +140,35 @@ class TestConnectionPool:
         assert not pubsubs
         assert pool._available_connections == [connection]
         assert connection not in pool._in_use_connections
+
+    def test_set_retry_while_another_thread_gets_a_connection(self):
+        threads = []
+        new_connections = []
+
+        class SlowConnection(DummyConnection):
+            def __setattr__(self, name, value):
+                super().__setattr__(name, value)
+                if name == "retry" and not threads:
+                    # get a connection while set_retry() is still running
+                    threads.append(
+                        Thread(
+                            target=lambda: new_connections.append(
+                                pool.get_connection("_")
+                            )
+                        )
+                    )
+                    threads[0].start()
+                    threads[0].join(timeout=0.2)
+
+        pool = self.get_pool(connection_class=SlowConnection)
+        connections = [pool.get_connection("_") for _ in range(2)]
+        retry = Retry(NoBackoff(), 3)
+
+        pool.set_retry(retry)
+        threads[0].join()
+
+        assert [c.retry for c in connections] == [retry, retry]
+        assert new_connections[0].kwargs["retry"] is retry
 
     def test_repr_contains_db_info_tcp(self):
         connection_kwargs = {
@@ -231,6 +264,40 @@ class TestBlockingConnectionPool:
         pool.release(c1)
         c2 = pool.get_connection("_")
         assert c1 == c2
+
+    def test_set_retry(self):
+        pool = self.get_pool()
+        idle, in_use = pool.get_connection("_"), pool.get_connection("_")
+        pool.release(idle)
+        retry = Retry(NoBackoff(), 3)
+
+        pool.set_retry(retry)
+
+        assert idle.retry is retry
+        assert in_use.retry is retry
+        assert pool.get_connection("_") is idle
+        assert pool.get_connection("_").kwargs["retry"] is retry
+
+    def test_set_retry_while_another_thread_makes_a_connection(self):
+        old_retry, new_retry = Retry(NoBackoff(), 1), Retry(NoBackoff(), 3)
+
+        class SlowConnection(DummyConnection):
+            def __init__(self, retry, **kwargs):
+                super().__init__(**kwargs)
+                self.retry = retry
+                # change the policy before the pool knows this connection
+                thread.start()
+                thread.join(timeout=0.2)
+
+        pool = valkey.BlockingConnectionPool(
+            connection_class=SlowConnection, retry=old_retry
+        )
+        thread = Thread(target=pool.set_retry, args=(new_retry,))
+
+        connection = pool.get_connection("_")
+        thread.join()
+
+        assert connection.retry is new_retry
 
     def test_repr_contains_db_info_tcp(self):
         pool = valkey.ConnectionPool(
