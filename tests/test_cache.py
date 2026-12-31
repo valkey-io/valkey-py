@@ -1,3 +1,4 @@
+import select
 import time
 from collections import defaultdict
 from typing import List, Sequence, Union
@@ -416,6 +417,12 @@ class TestLocalCache:
         assert cache.get(("GET", "foo")) == b"bar"
         # change key in valkey (cause invalidation)
         r2.set("foo", "barbar")
+        # wait for the invalidation to arrive, but leave it in the socket
+        node = r
+        if isinstance(r, valkey.ValkeyCluster):
+            node = r.get_valkey_connection(r.get_node_from_key("foo"))
+        (connection,) = node.connection_pool._available_connections
+        assert select.select([connection._sock], [], [], 10)[0]
         # don't send any command to valkey, just run another get
         # it should process the invalidation in background
         assert r.get("foo") == b"barbar"
