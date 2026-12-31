@@ -2463,6 +2463,92 @@ class TestNodesManager:
         assert lb.get_server_index(primary1_name, list1_size) == 0
         assert lb.get_server_index(primary2_name, list2_size) == 0
 
+        # the list of slot 1 became shorter
+        assert lb.get_server_index(primary1_name, list1_size) == 1
+        assert lb.get_server_index(primary1_name, 2) == 0
+
+    def test_same_moved_error_twice(self):
+        """
+        Test that two commands redirected by the same failover don't make the
+        new primary a replica.
+        """
+        r = get_mocked_valkey_client(host=default_host, port=default_port)
+        n_manager = r.nodes_manager
+        old_primary = r.get_node(default_host, 7000)
+        new_primary = r.get_node(default_host, 7003)
+
+        for _ in range(2):
+            n_manager.update_moved_exception(MovedError("0 127.0.0.1:7003"))
+            assert n_manager.get_node_from_slot(0) is new_primary
+
+        # the whole shard fails over
+        for slot in (0, 8191):
+            assert n_manager.slots_cache[slot] == [new_primary, old_primary]
+        assert new_primary.server_type == PRIMARY
+        assert old_primary.server_type == REPLICA
+
+    def test_moved_error_for_uncovered_slot(self):
+        r = get_mocked_valkey_client(host=default_host, port=default_port)
+        n_manager = r.nodes_manager
+        del n_manager.slots_cache[0]
+        n_manager.update_moved_exception(MovedError("0 127.0.0.1:7001"))
+
+        node = n_manager.get_node_from_slot(0)
+
+        assert node == r.get_node(default_host, 7001)
+
+    def test_slot_nodes_change_during_lookup(self):
+        """
+        Test that a lookup isn't affected by another thread changing the
+        slot's nodes.
+        """
+        r = get_mocked_valkey_client(host=default_host, port=default_port)
+        n_manager = r.nodes_manager
+        primary, replica = n_manager.slots_cache[0]
+
+        def get_server_index(primary_name, list_size):
+            n_manager.slots_cache[0][:] = [primary]
+            return list_size - 1
+
+        with patch.object(
+            n_manager.read_load_balancer, "get_server_index", get_server_index
+        ):
+            assert n_manager.get_node_from_slot(0, read_from_replicas=True) is replica
+
+    def test_node_connection_reset_by_another_thread(self):
+        class Node(ClusterNode):
+            """Loses its connection each time someone looks at it"""
+
+            @property
+            def valkey_connection(self):
+                connection, self.connection = self.connection, None
+                return connection
+
+            @valkey_connection.setter
+            def valkey_connection(self, connection):
+                self.connection = connection
+
+        r = get_mocked_valkey_client(host=default_host, port=default_port)
+        connection = Mock()
+
+        node = Node(default_host, 7000, PRIMARY, connection)
+
+        assert r.get_valkey_connection(node) is connection
+
+    def test_moved_error_cleared_by_another_thread(self):
+        """
+        Test that handling a MOVED error tolerates that a refresh in another
+        thread has just cleared it.
+        """
+        r = get_mocked_valkey_client(host=default_host, port=default_port)
+        n_manager = r.nodes_manager
+        slot_nodes = list(n_manager.slots_cache[0])
+
+        n_manager._moved_exception = None
+        n_manager._update_moved_slots()
+
+        assert n_manager.slots_cache[0] == slot_nodes
+
     def test_init_slots_cache_not_all_slots_covered(self):
         """
         Test that if not all slots are covered it should raise an exception
