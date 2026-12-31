@@ -109,6 +109,7 @@ class AggregateRequest:
         self._max = 0
         self._with_schema = False
         self._verbatim = False
+        self._add_scores = False
         self._cursor = []
         self._dialect = None
 
@@ -296,6 +297,11 @@ class AggregateRequest:
         self._verbatim = True
         return self
 
+    def add_scores(self) -> "AggregateRequest":
+        """Include document search scores in the aggregation pipeline."""
+        self._add_scores = True
+        return self
+
     def cursor(self, count: int = 0, max_idle: float = 0.0) -> "AggregateRequest":
         args = ["WITHCURSOR"]
         if count:
@@ -314,6 +320,9 @@ class AggregateRequest:
 
         if self._verbatim:
             ret.append("VERBATIM")
+
+        if self._add_scores:
+            ret.append("ADDSCORES")
 
         if self._cursor:
             ret += self._cursor

@@ -9,7 +9,13 @@ class Result:
     """
 
     def __init__(
-        self, res, hascontent, duration=0, has_payload=False, with_scores=False
+        self,
+        res,
+        hascontent,
+        duration=0,
+        has_payload=False,
+        with_scores=False,
+        cursor=None,
     ):
         """
         - **snippets**: An optional dictionary of the form
@@ -19,6 +25,7 @@ class Result:
         self.total = res[0]
         self.duration = duration
         self.docs = []
+        self.cursor = cursor
 
         step = 1
         if hascontent:
