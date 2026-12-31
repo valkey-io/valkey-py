@@ -33,12 +33,14 @@ from ._cache import (
     _LocalCache,
 )
 from ._parsers import Encoder, _LibvalkeyParser, _RESP2Parser, _RESP3Parser
+from ._parsers.socket import CLIENT_CLOSED_CONNECTION_ERROR
 from .backoff import NoBackoff
 from .credentials import CredentialProvider, UsernamePasswordCredentialProvider
 from .exceptions import (
     AuthenticationError,
     AuthenticationWrongNumberOfArgsError,
     ChildDeadlockedError,
+    ConnectionClosedError,
     ConnectionError,
     DataError,
     ResponseError,
@@ -518,15 +520,18 @@ class AbstractConnection:
         """Send an already packed command to the Valkey server"""
         if not self._sock:
             self.connect()
-        assert self._sock is not None
         # guard against health check recursion
         if check_health:
             self.check_health()
+        # another thread can disconnect at any time
+        sock = self._sock
         try:
             if isinstance(command, str):
                 command = [command]
             for item in command:
-                self._sock.sendall(item)
+                if sock is None or self._sock is not sock:
+                    raise ConnectionClosedError(CLIENT_CLOSED_CONNECTION_ERROR)
+                sock.sendall(item)
         except socket.timeout:
             self.disconnect()
             raise TimeoutError("Timeout writing to socket")
@@ -538,6 +543,13 @@ class AbstractConnection:
                 errno = e.args[0]
                 errmsg = e.args[1]
             raise ConnectionError(f"Error {errno} while writing to socket. {errmsg}.")
+        except AttributeError as e:
+            # SSLSocket.sendall() can raise this if another thread closes the socket
+            closed = self._sock is not sock
+            self.disconnect()
+            if closed:
+                raise ConnectionClosedError(CLIENT_CLOSED_CONNECTION_ERROR) from e
+            raise
         except BaseException:
             # BaseExceptions can be raised when a socket send operation is not
             # finished, e.g. due to a timeout.  Ideally, a caller could then re-try

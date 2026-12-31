@@ -23,7 +23,12 @@ from valkey.asyncio.connection import (
 )
 from valkey.asyncio.retry import Retry
 from valkey.backoff import NoBackoff
-from valkey.exceptions import ConnectionError, InvalidResponse, TimeoutError
+from valkey.exceptions import (
+    ConnectionClosedError,
+    ConnectionError,
+    InvalidResponse,
+    TimeoutError,
+)
 from valkey.utils import LIBVALKEY_AVAILABLE
 
 from .compat import mock
@@ -565,6 +570,20 @@ async def test_disconnected_after_on_connect_error(
                 await conn.connect()
     assert not conn.is_connected
     writer.close.assert_called_once()
+
+
+@pytest.mark.parametrize("socket_timeout", [None, 5])
+async def test_disconnect_before_send(socket_timeout):
+    conn = Connection(socket_timeout=socket_timeout)
+    conn._reader, conn._writer = mock.Mock(), mock.Mock()
+
+    async def disconnect():
+        # e.g. ConnectionPool.disconnect() in another task
+        await conn.disconnect(nowait=True)
+
+    with patch.object(conn, "check_health", disconnect):
+        with pytest.raises(ConnectionClosedError):
+            await conn.send_command("PING")
 
 
 async def test_unix_socket_connection_failure():

@@ -4,7 +4,9 @@ from valkey.asyncio import Valkey
 from valkey.asyncio.connection import Connection, UnixDomainSocketConnection
 from valkey.asyncio.retry import Retry
 from valkey.backoff import AbstractBackoff, ExponentialBackoff, NoBackoff
-from valkey.exceptions import ConnectionError, TimeoutError
+from valkey.exceptions import ConnectionClosedError, ConnectionError, TimeoutError
+
+from .compat import mock
 
 
 class BackoffMock(AbstractBackoff):
@@ -119,6 +121,12 @@ class TestRetry:
 
 class TestValkeyClientRetry:
     "Test the Valkey client behavior with retries"
+
+    async def test_shutdown_not_sent(self):
+        r = Valkey()
+        with mock.patch.object(r, "execute_command", side_effect=ConnectionClosedError):
+            with pytest.raises(ConnectionClosedError):
+                await r.shutdown()
 
     async def test_get_set_retry_object(self, request):
         retry = Retry(NoBackoff(), 2)

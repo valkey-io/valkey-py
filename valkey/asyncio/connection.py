@@ -40,6 +40,7 @@ from valkey.credentials import CredentialProvider, UsernamePasswordCredentialPro
 from valkey.exceptions import (
     AuthenticationError,
     AuthenticationWrongNumberOfArgsError,
+    ConnectionClosedError,
     ConnectionError,
     DataError,
     ResponseError,
@@ -63,6 +64,7 @@ from .._parsers import (
     _AsyncRESP2Parser,
     _AsyncRESP3Parser,
 )
+from .._parsers.socket import CLIENT_CLOSED_CONNECTION_ERROR
 
 SYM_STAR = b"*"
 SYM_DOLLAR = b"$"
@@ -520,8 +522,12 @@ class AbstractConnection:
             await self.retry.call_with_retry(self._send_ping, self._ping_failed)
 
     async def _send_packed_command(self, command: Iterable[bytes]) -> None:
-        self._writer.writelines(command)
-        await self._writer.drain()
+        writer = self._writer
+        if writer is None:
+            # another task disconnected just before this
+            raise ConnectionClosedError(CLIENT_CLOSED_CONNECTION_ERROR)
+        writer.writelines(command)
+        await writer.drain()
 
     async def send_packed_command(
         self, command: Union[bytes, str, Iterable[bytes]], check_health: bool = True
@@ -541,8 +547,7 @@ class AbstractConnection:
                     self._send_packed_command(command), self.socket_timeout
                 )
             else:
-                self._writer.writelines(command)
-                await self._writer.drain()
+                await self._send_packed_command(command)
         except asyncio.TimeoutError:
             await self.disconnect(nowait=True)
             raise TimeoutError("Timeout writing to socket") from None

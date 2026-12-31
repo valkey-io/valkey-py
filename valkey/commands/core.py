@@ -2375,6 +2375,9 @@ class AsyncManagementCommands(ManagementCommands):
             args.append("ABORT")
         try:
             await self.execute_command(*args, **kwargs)
+        except ConnectionClosedError:
+            # closed on our side, the server may not have shut down
+            raise
         except ConnectionError:
             # a ConnectionError here is expected
             return

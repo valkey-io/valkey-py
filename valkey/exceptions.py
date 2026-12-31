@@ -11,12 +11,18 @@ class ConnectionError(ValkeyError):
 
 class ConnectionClosedError(ConnectionError):
     """
-    The connection was closed on our side while a response was being read, for
-    example by ``ConnectionPool.disconnect()`` in another thread, or by another
-    thread that got an error on the same connection. The client does not retry
-    after this error, as the server may have executed the command.
+    The connection was closed on our side while a command was being sent or its
+    response was being read, for example by ``ConnectionPool.disconnect()`` in
+    another thread, or by another thread that got an error on the same
+    connection. The client does not retry after this error, as the server may
+    have executed the command.
 
-    Only raised by the Python parser, not when libvalkey is used.
+    When libvalkey is used, this is only raised while sending.
+
+    The async client raises this before sending anything on that connection, so
+    its ``Retry`` does retry it if configured to retry ``ConnectionError``. The
+    async cluster client doesn't. Commands may still have been executed by an
+    earlier attempt or by other cluster nodes.
     """
 
     pass

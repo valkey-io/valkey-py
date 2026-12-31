@@ -36,6 +36,9 @@ example by ``ConnectionPool.disconnect()`` in another thread, or by another thre
 error on the same connection. This also applies to ``cluster_error_retry_attempts`` in
 Valkey Cluster.
 
+The asyncio client raises it only before sending anything on that connection, so there
+``retry_on_error`` does retry it. The asyncio cluster client doesn't.
+
 If either ``retry_on_error`` or ``retry_on_timeout`` are passed and no ``retry`` is given,
 by default it uses a ``Retry(NoBackoff(), 1)`` (meaning 1 retry right after the first failure).
 

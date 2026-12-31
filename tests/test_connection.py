@@ -382,6 +382,51 @@ class TestConnectionTimeoutValidation:
 
 
 @pytest.mark.onlynoncluster
+class TestDisconnectWhileSending:
+    """ConnectionPool.disconnect() can close a connection that is being used"""
+
+    def test_disconnect_before_send(self):
+        connection = Connection()
+        connection._sock = mock.Mock()
+        with mock.patch.object(connection, "check_health", connection.disconnect):
+            with pytest.raises(ConnectionClosedError):
+                connection.send_command("PING")
+
+    @pytest.mark.parametrize("reconnect", [False, True])
+    def test_disconnect_during_send(self, reconnect):
+        connection = Connection()
+        connection._sock = sock = mock.Mock()
+
+        def sendall(item):
+            connection.disconnect()
+            if reconnect:
+                connection._sock = mock.Mock()
+
+        sock.sendall.side_effect = sendall
+        with pytest.raises(ConnectionClosedError):
+            connection.send_packed_command([b"first", b"second"], check_health=False)
+        sock.sendall.assert_called_once_with(b"first")
+
+    @pytest.mark.parametrize(
+        "disconnect, expected", [(True, ConnectionClosedError), (False, AttributeError)]
+    )
+    def test_attribute_error_during_send(self, disconnect, expected):
+        connection = Connection()
+        connection._sock = mock.Mock()
+
+        def sendall(item):
+            if disconnect:
+                connection.disconnect()
+            # what an SSL socket does if another thread closes it
+            raise AttributeError("'NoneType' object has no attribute 'write'")
+
+        connection._sock.sendall.side_effect = sendall
+        with pytest.raises(expected):
+            connection.send_command("PING", check_health=False)
+        assert connection._sock is None
+
+
+@pytest.mark.onlynoncluster
 @pytest.mark.parametrize("parser_class", [_RESP2Parser, _RESP3Parser])
 class TestDisconnectWhileReading:
     """

@@ -63,6 +63,7 @@ from valkey.exceptions import (
     ClusterCrossSlotError,
     ClusterDownError,
     ClusterError,
+    ConnectionClosedError,
     ConnectionError,
     DataError,
     MasterDownError,
@@ -827,7 +828,7 @@ class ValkeyCluster(AbstractValkey, AbstractValkeyCluster, AsyncValkeyClusterCom
                     moved = False
 
                 return await target_node.execute_command(*args, **kwargs)
-            except (BusyLoadingError, MaxConnectionsError):
+            except (BusyLoadingError, ConnectionClosedError, MaxConnectionsError):
                 raise
             except (ConnectionError, TimeoutError):
                 # Connection retries are being handled in the node's
