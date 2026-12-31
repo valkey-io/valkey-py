@@ -1985,6 +1985,52 @@ class TestValkeyCommands:
             r, await r.bzpopmin("c", timeout=1), (b"c", b"c1", 100), [b"c", b"c1", 100]
         )
 
+    @skip_if_server_version_lt("9.2.0")
+    @pytest.mark.parametrize(
+        "command, bounds, options, expected",
+        [
+            ("zrange", (0, -1), {}, [b"a1", b"a2"]),
+            ("zrange", (0, -1), {"desc": True}, [b"a2", b"a1"]),
+            ("zrange", (0, 2), {"byscore": True, "offset": 1, "num": 1}, [b"a2"]),
+            ("zrange", ("-", "[a1"), {"bylex": True}, [b"a1"]),
+            ("zrevrange", (0, -1), {}, [b"a2", b"a1"]),
+            ("zrangebyscore", (0, 2), {}, [b"a1", b"a2"]),
+            ("zrevrangebyscore", (2, 0), {}, [b"a2", b"a1"]),
+            ("zrangebylex", ("-", "+"), {"start": 1, "num": 1}, [b"a2"]),
+            ("zrevrangebylex", ("+", "-"), {"start": 1, "num": 1}, [b"a1"]),
+        ],
+    )
+    async def test_zrange_xx(
+        self, r: valkey.Valkey, command, bounds, options, expected
+    ):
+        query = getattr(r, command)
+        assert await query("a", *bounds, **options) == []
+        assert await query("a", *bounds, xx=False, **options) == []
+        assert await query("a", *bounds, xx=True, **options) is None
+
+        await r.zadd("a", {"a1": 1, "a2": 1})
+        assert await query("a", *bounds, xx=True, **options) == expected
+
+    @skip_if_server_version_lt("9.2.0")
+    @pytest.mark.parametrize(
+        "command, bounds, empty_bounds",
+        [
+            ("zrange", (0, -1), (1, 2)),
+            ("zrevrange", (0, -1), (1, 2)),
+            ("zrangebyscore", (0, 2), (2, 3)),
+            ("zrevrangebyscore", (2, 0), (3, 2)),
+        ],
+    )
+    async def test_zrange_xx_withscores(
+        self, r: valkey.Valkey, command, bounds, empty_bounds
+    ):
+        query = getattr(r, command)
+        assert await query("a", *bounds, withscores=True, xx=True) is None
+        await r.zadd("a", {"a1": 1})
+        assert await query("a", *empty_bounds, withscores=True, xx=True) == []
+        result = await query("a", *bounds, withscores=True, xx=True)
+        assert_resp_response(r, result, [(b"a1", 1.0)], [[b"a1", 1.0]])
+
     async def test_zrange(self, r: valkey.Valkey):
         await r.zadd("a", {"a1": 1, "a2": 2, "a3": 3})
         assert await r.zrange("a", 0, 1) == [b"a1", b"a2"]
