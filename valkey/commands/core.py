@@ -3386,19 +3386,33 @@ class BasicKeyCommands(CommandsProtocol):
         return self.execute_command("MSETNX", *items)
 
     @overload
-    def move(self: SyncClientProtocol, name: KeyT, db: str | int) -> bool: ...
+    def move(
+        self: SyncClientProtocol, name: KeyT, db: str | int, *, replace: bool = False
+    ) -> bool: ...
 
     @overload
     def move(
-        self: AsyncClientProtocol, name: KeyT, db: str | int
+        self: AsyncClientProtocol, name: KeyT, db: str | int, *, replace: bool = False
     ) -> Awaitable[bool]: ...
 
-    def move(self, name: KeyT, db: str | int) -> bool | Awaitable[bool]:
-        """
-        Moves the key ``name`` to a different Valkey database ``db``
+    def move(
+        self, name: KeyT, db: str | int, *, replace: bool = False
+    ) -> bool | Awaitable[bool]:
+        """Move a key to another database.
+
+        Args:
+            name: Key to move.
+            db: Destination database number.
+            replace: Overwrite an existing destination key (Valkey 9.2+).
+
+        Returns:
+            Whether the key was moved. Without ``replace``, an existing
+            destination key is left unchanged.
 
         For more information see https://valkey.io/commands/move
         """
+        if replace:
+            return self.execute_command("MOVE", name, db, "REPLACE")
         return self.execute_command("MOVE", name, db)
 
     @overload
