@@ -540,13 +540,20 @@ class TestValkeyClusterObj:
 
             read_response.side_effect = read_response_mocked
 
+            pings = [
+                asyncio.create_task(rc.ping(target_nodes=ValkeyCluster.DEFAULT_NODE))
+                for _ in range(11)
+            ]
             with pytest.raises(MaxConnectionsError):
-                await asyncio.gather(
-                    *(
-                        rc.ping(target_nodes=ValkeyCluster.DEFAULT_NODE)
-                        for _ in range(11)
-                    )
-                )
+                await asyncio.gather(*pings)
+
+            # Connections that are still being opened wouldn't be closed by aclose()
+            pending = set(pings)
+            while pending:
+                # wait_for() can ignore being cancelled on Python 3.11
+                for ping in pending:
+                    ping.cancel()
+                _, pending = await asyncio.wait(pending, timeout=0.1)
 
         await rc.aclose()
 
@@ -964,6 +971,9 @@ class TestValkeyClusterObj:
                     pass
                 else:
                     raise e
+            finally:
+                # The client may have replaced this node and then won't disconnect it
+                await node.disconnect()
 
     async def test_can_run_concurrent_commands(self, request: FixtureRequest) -> None:
         url = request.config.getoption("--valkey-url")
@@ -2474,6 +2484,8 @@ class TestNodesManager:
         assert new_primary.server_type == PRIMARY
         assert old_primary.server_type == REPLICA
 
+        await r.aclose()
+
     async def test_moved_error_for_uncovered_slot(self):
         r = await get_mocked_valkey_client(host=default_host, port=default_port)
         n_manager = r.nodes_manager
@@ -2483,6 +2495,8 @@ class TestNodesManager:
         node = n_manager.get_node_from_slot(0)
 
         assert node == r.get_node(default_host, 7001)
+
+        await r.aclose()
 
     async def test_init_slots_cache_not_all_slots_covered(self) -> None:
         """
@@ -2574,9 +2588,13 @@ class TestNodesManager:
         captured_contexts = []
         loop = asyncio.get_running_loop()
         previous_handler = loop.get_exception_handler()
-        loop.set_exception_handler(
-            lambda _loop, context: captured_contexts.append(context)
-        )
+
+        def exception_handler(_loop, context):
+            # Garbage collection can report what other tests left open
+            if context.get("client", old_node) is old_node:
+                captured_contexts.append(context)
+
+        loop.set_exception_handler(exception_handler)
 
         async def mocked_execute_command(self, *args, **kwargs):
             assert args[0] == "CLUSTER SLOTS"
@@ -2605,6 +2623,7 @@ class TestNodesManager:
                     warning
                     for warning in caught
                     if issubclass(warning.category, ResourceWarning)
+                    and warning.source is old_node
                 ]
                 assert resource_warnings == []
                 assert captured_contexts == []
@@ -2651,6 +2670,7 @@ class TestNodesManager:
                 warning
                 for warning in caught
                 if issubclass(warning.category, ResourceWarning)
+                and warning.source is old_node
             ]
             assert resource_warnings == []
 
