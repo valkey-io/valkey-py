@@ -84,6 +84,121 @@ class ACLCommands(CommandsProtocol):
     """
 
     @overload
+    def acl_setrole(
+        self: SyncClientProtocol, name: str, *rules: str, **kwargs
+    ) -> bool: ...
+
+    @overload
+    def acl_setrole(
+        self: AsyncClientProtocol, name: str, *rules: str, **kwargs
+    ) -> Awaitable[bool]: ...
+
+    def acl_setrole(self, name: str, *rules: str, **kwargs) -> bool | Awaitable[bool]:
+        """Create or update an ACL role.
+
+        Requires Valkey 9.2 or newer.
+
+        Args:
+            name: Role name.
+            *rules: ACL rules to apply to the role.
+
+        Returns:
+            Whether the role was successfully configured.
+
+        For more information see https://valkey.io/commands/acl-setrole
+        """
+        return self.execute_command("ACL SETROLE", name, *rules, **kwargs)
+
+    @overload
+    def acl_getrole(
+        self: SyncClientProtocol, name: str, **kwargs
+    ) -> dict[str, Any] | None: ...
+
+    @overload
+    def acl_getrole(
+        self: AsyncClientProtocol, name: str, **kwargs
+    ) -> Awaitable[dict[str, Any] | None]: ...
+
+    def acl_getrole(
+        self, name: str, **kwargs
+    ) -> dict[str, Any] | None | Awaitable[dict[str, Any] | None]:
+        """Return the rules and users of an ACL role.
+
+        Requires Valkey 9.2 or newer.
+
+        Args:
+            name: Role name.
+
+        Returns:
+            A dictionary with string keys, or None if the role is absent.
+            String values follow the client's decode_responses setting.
+
+        For more information see https://valkey.io/commands/acl-getrole
+        """
+        return self.execute_command("ACL GETROLE", name, **kwargs)
+
+    @overload
+    def acl_delrole(self: SyncClientProtocol, *names: str, **kwargs) -> int: ...
+
+    @overload
+    def acl_delrole(
+        self: AsyncClientProtocol, *names: str, **kwargs
+    ) -> Awaitable[int]: ...
+
+    def acl_delrole(self, *names: str, **kwargs) -> int | Awaitable[int]:
+        """Delete one or more ACL roles.
+
+        Requires Valkey 9.2 or newer.
+
+        Args:
+            *names: Role names to remove.
+
+        Returns:
+            The number of roles deleted.
+
+        For more information see https://valkey.io/commands/acl-delrole
+        """
+        if not names:
+            raise DataError("At least one role name is required")
+        return self.execute_command("ACL DELROLE", *names, **kwargs)
+
+    @overload
+    def acl_roles(self: SyncClientProtocol, **kwargs) -> list[str]: ...
+
+    @overload
+    def acl_roles(self: AsyncClientProtocol, **kwargs) -> Awaitable[list[str]]: ...
+
+    def acl_roles(self, **kwargs) -> list[str] | Awaitable[list[str]]:
+        """List all ACL role names.
+
+        Requires Valkey 9.2 or newer.
+
+        Returns:
+            Role names as native strings.
+
+        For more information see https://valkey.io/commands/acl-roles
+        """
+        return self.execute_command("ACL ROLES", **kwargs)
+
+    @overload
+    def acl_digest(self: SyncClientProtocol, **kwargs) -> str: ...
+
+    @overload
+    def acl_digest(self: AsyncClientProtocol, **kwargs) -> Awaitable[str]: ...
+
+    def acl_digest(self, **kwargs) -> str | Awaitable[str]:
+        """Return the digest of the current ACL configuration.
+
+        Requires Valkey 9.2 or newer.
+
+        Returns:
+            The ACL configuration digest as a hexadecimal string.
+
+        For more information see https://valkey.io/commands/acl-digest
+        """
+        return self.execute_command("ACL DIGEST", **kwargs)
+
+    @overload
     def acl_cat(
         self: SyncClientProtocol, category: str | None = None, **kwargs
     ) -> list[StringTypeT]: ...
@@ -576,6 +691,82 @@ class ManagementCommands(CommandsProtocol):
     """
     Valkey management commands
     """
+
+    @overload
+    def hotkeys_get(self: SyncClientProtocol, **kwargs) -> list[dict[str, Any]]: ...
+
+    @overload
+    def hotkeys_get(
+        self: AsyncClientProtocol, **kwargs
+    ) -> Awaitable[list[dict[str, Any]]]: ...
+
+    def hotkeys_get(
+        self, **kwargs
+    ) -> list[dict[str, Any]] | Awaitable[list[dict[str, Any]]]:
+        """Return the hottest keys in the last completed tracking window.
+
+        Requires Valkey 9.2 or newer.
+
+        Tracking must be enabled with the hotkeys-top-k configuration.
+        In cluster mode this command defaults to all primaries.
+
+        Returns:
+            Entries with string keys (key, db, qps); string values follow
+            the client's decode_responses setting.
+
+        For more information see https://valkey.io/commands/hotkeys-get
+        """
+        return self.execute_command("HOTKEYS GET", **kwargs)
+
+    @overload
+    def hotkeys_reset(self: SyncClientProtocol, **kwargs) -> bool: ...
+
+    @overload
+    def hotkeys_reset(self: AsyncClientProtocol, **kwargs) -> Awaitable[bool]: ...
+
+    def hotkeys_reset(self, **kwargs) -> bool | Awaitable[bool]:
+        """Reset hot-key tracking statistics.
+
+        Requires Valkey 9.2 or newer.
+
+        In cluster mode this command defaults to all primaries.
+
+        Returns:
+            Whether tracking statistics were reset.
+
+        For more information see https://valkey.io/commands/hotkeys-reset
+        """
+        return self.execute_command("HOTKEYS RESET", **kwargs)
+
+    @overload
+    def config_info(
+        self: SyncClientProtocol, *patterns: str, **kwargs
+    ) -> list[dict[str, Any]]: ...
+
+    @overload
+    def config_info(
+        self: AsyncClientProtocol, *patterns: str, **kwargs
+    ) -> Awaitable[list[dict[str, Any]]]: ...
+
+    def config_info(
+        self, *patterns: str, **kwargs
+    ) -> list[dict[str, Any]] | Awaitable[list[dict[str, Any]]]:
+        """Return metadata for matching configuration parameters.
+
+        Requires Valkey 9.2 or newer.
+
+        Args:
+            *patterns: One or more configuration name patterns.
+
+        Returns:
+            Parameter metadata dictionaries with string keys. String values
+            follow the client's decode_responses setting.
+
+        For more information see https://valkey.io/commands/config-info
+        """
+        if not patterns:
+            raise DataError("At least one configuration pattern is required")
+        return self.execute_command("CONFIG INFO", *patterns, **kwargs)
 
     @overload
     def auth(
