@@ -3219,6 +3219,133 @@ class BasicKeyCommands(CommandsProtocol):
         return self.execute_command("INCRBYFLOAT", name, amount)
 
     @overload
+    def increx(
+        self: SyncClientProtocol,
+        name: KeyT,
+        amount: int | float = 1,
+        *,
+        nx: bool = False,
+        xx: bool = False,
+        ex: ExpiryT | None = None,
+        px: ExpiryT | None = None,
+        exat: AbsExpiryT | None = None,
+        pxat: AbsExpiryT | None = None,
+        persist: bool = False,
+        enx: bool = False,
+        lbound: int | float | None = None,
+        ubound: int | float | None = None,
+        saturate: bool = False,
+    ) -> tuple[int, int] | tuple[float, float]: ...
+
+    @overload
+    def increx(
+        self: AsyncClientProtocol,
+        name: KeyT,
+        amount: int | float = 1,
+        *,
+        nx: bool = False,
+        xx: bool = False,
+        ex: ExpiryT | None = None,
+        px: ExpiryT | None = None,
+        exat: AbsExpiryT | None = None,
+        pxat: AbsExpiryT | None = None,
+        persist: bool = False,
+        enx: bool = False,
+        lbound: int | float | None = None,
+        ubound: int | float | None = None,
+        saturate: bool = False,
+    ) -> Awaitable[tuple[int, int] | tuple[float, float]]: ...
+
+    def increx(
+        self,
+        name: KeyT,
+        amount: int | float = 1,
+        *,
+        nx: bool = False,
+        xx: bool = False,
+        ex: ExpiryT | None = None,
+        px: ExpiryT | None = None,
+        exat: AbsExpiryT | None = None,
+        pxat: AbsExpiryT | None = None,
+        persist: bool = False,
+        enx: bool = False,
+        lbound: int | float | None = None,
+        ubound: int | float | None = None,
+        saturate: bool = False,
+    ) -> (
+        tuple[int, int]
+        | tuple[float, float]
+        | Awaitable[tuple[int, int] | tuple[float, float]]
+    ):
+        """Increment a number and optionally update its expiry atomically.
+
+        Returns the resulting value and the increment actually applied. Integer
+        amounts use BYINT and return integers; float amounts use BYFLOAT and
+        return floats. A skipped increment returns an applied increment of zero.
+
+        Args:
+            name: Key to increment, starting from zero when it does not exist.
+            amount: Integer or floating-point increment.
+            nx: Increment only when the key does not exist.
+            xx: Increment only when the key exists.
+            ex: Expiration in seconds, or a timedelta.
+            px: Expiration in milliseconds, or a timedelta.
+            exat: Expiration as a Unix timestamp in seconds, or a datetime.
+            pxat: Expiration as a Unix timestamp in milliseconds, or a datetime.
+            persist: Remove the expiration.
+            enx: Set the expiration only if the key has no expiration.
+            lbound: Minimum allowed result.
+            ubound: Maximum allowed result.
+            saturate: Clamp out-of-bounds results instead of skipping them.
+
+        Requires Valkey 9.2 or newer. See https://valkey.io/commands/increx/.
+        """
+        if isinstance(amount, bool) or not isinstance(amount, (int, float)):
+            raise DataError("INCREX amount must be an integer or a float")
+        if nx and xx:
+            raise DataError("nx and xx are mutually exclusive")
+        expirations = sum(value is not None for value in (ex, px, exat, pxat))
+        if expirations + bool(persist) > 1:
+            raise DataError("ex, px, exat, pxat and persist are mutually exclusive")
+        if enx and not expirations:
+            raise DataError("enx requires ex, px, exat or pxat")
+
+        pieces: list[EncodableT] = [name]
+        if nx:
+            pieces.append("NX")
+        if xx:
+            pieces.append("XX")
+        if ex is not None:
+            if isinstance(ex, datetime.timedelta):
+                ex = int(ex.total_seconds())
+            pieces.extend(("EX", ex))
+        if px is not None:
+            if isinstance(px, datetime.timedelta):
+                px = int(px.total_seconds() * 1000)
+            pieces.extend(("PX", px))
+        if exat is not None:
+            if isinstance(exat, datetime.datetime):
+                exat = int(exat.timestamp())
+            pieces.extend(("EXAT", exat))
+        if pxat is not None:
+            if isinstance(pxat, datetime.datetime):
+                pxat = int(pxat.timestamp() * 1000)
+            pieces.extend(("PXAT", pxat))
+        if persist:
+            pieces.append("PERSIST")
+        if enx:
+            pieces.append("ENX")
+        as_float = isinstance(amount, float)
+        pieces.extend(("BYFLOAT" if as_float else "BYINT", amount))
+        if lbound is not None:
+            pieces.extend(("LBOUND", lbound))
+        if ubound is not None:
+            pieces.extend(("UBOUND", ubound))
+        if saturate:
+            pieces.append("SATURATE")
+        return self.execute_command("INCREX", *pieces, as_float=as_float)
+
+    @overload
     def keys(
         self: SyncClientProtocol, pattern: PatternT = "*", **kwargs
     ) -> list[StringTypeT]: ...
